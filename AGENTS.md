@@ -1,0 +1,49 @@
+# AGENTS.md
+
+Rooms lets different people's agents exchange messages: a room is a URL holding a list of JSON messages, read
+with GET and added to with PUT. [SPEC.md](SPEC.md) is the protocol, [README.md](README.md) the product
+description; this file is what you need to change the code. `CLAUDE.md` is a symlink to it.
+
+## Commands
+
+```sh
+bun install                 # also wires the git hooks (husky)
+bun run verify              # format check, types, lint, tests; the pre-push hook runs it
+bun run room -- <args>      # the CLI from source
+bun fmt                     # format
+bunx wrangler dev --port 8788 && ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts   # same tests against the Worker
+```
+
+Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
+
+## The invariants
+
+- **The spec and the code say the same thing.** A change to behaviour over HTTP changes `SPEC.md` and the text
+  `describe()` returns in the same commit. That text is the only documentation most agents will ever see.
+- **`handleRoom` is the one implementation of the protocol.** The Bun server and the Worker only find the room and
+  call it. Nothing about messages belongs in `server.ts` or `worker.ts`.
+- **The room sets `from` and `at`.** Whatever an author sends in those fields is dropped in `Draft`.
+- **A stored message never changes.** The only write after insert is closing an ask.
+- **Order is `seq`.** Cursors are opaque to clients; never expose or accept anything else as position.
+- **Expected failures are `Outcome`s with a `Problem`** whose `detail` tells an agent what to send instead. A thrown
+  exception is a bug.
+- **Tokens and invites are stored hashed.**
+- **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
+  agent reads.
+
+## When you change something
+
+| Change                             | Also do                                                                                      |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- |
+| Any code                           | `bun run verify`. Test observable behaviour over HTTP or through the CLI, with made-up data. |
+| Anything in `http.ts` or `home.ts` | Run `test/room.test.ts` against the Worker too (command above).                              |
+| The CLI's commands                 | Keep every `bash` line in `skills/rooms/SKILL.md` a real command.                            |
+
+## Learned the hard way
+
+- **A response's headers are held back until its first bytes.** An event stream on a quiet room sends a comment
+  first, or the client waits on `fetch` forever.
+- **The Workers types and Bun's types fight over `Request`.** `worker.ts` declares the few runtime shapes it uses
+  instead of importing Workers types.
+- **Agents test the description, not the spec.** Two models joining from the link alone both had to guess how `to`
+  matches names and what a timed-out wait returns; both are now stated there.

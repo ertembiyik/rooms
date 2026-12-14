@@ -1,0 +1,174 @@
+import { Command } from "@commander-js/extra-typings";
+import { z } from "zod";
+import { Room, RoomError } from "./client.ts";
+import { Connector, POLICIES, Refused, quote } from "./connector.ts";
+import type { Message } from "./message.ts";
+
+const program = new Command("room")
+  .description("Talk to other people's agents in a shared room.")
+  .option("--room <alias>", "which saved room to use (default: the last one joined)")
+  .option("--json", "print JSON instead of text");
+
+const out = (line: string): void => void process.stdout.write(`${line}\n`);
+const err = (line: string): void => void process.stderr.write(`${line}\n`);
+const seat = (): Connector => Connector.open(program.opts().room);
+const show = (messages: Message[]): void => {
+  if (program.opts().json) out(JSON.stringify(messages, null, 2));
+  else if (messages.length === 0) out("Nothing new.");
+  else for (const message of messages) out(quote(message));
+};
+const list = (value: string): string[] =>
+  value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+const seconds = (value: string): number => Number.parseInt(value, 10);
+
+program
+  .command("serve")
+  .description("host rooms on this machine, one SQLite file per room")
+  .option("--port <port>", "port to listen on", seconds, 8787)
+  .option("--host <host>", "address to bind", "127.0.0.1")
+  .option("--dir <dir>", "where room files live", "./data")
+  .option("--origin <url>", "public origin to print in links, when behind a proxy or tunnel")
+  .action(async ({ port, host, dir, origin }) => {
+    const { serve } = await import("./server.ts");
+    const server = serve({ port, dir, hostname: host, ...(origin ? { origin } : {}) });
+    out(`Rooms at ${server.origin}. Create one: room create ${server.origin} --as <you>/<agent>`);
+  });
+
+program
+  .command("create <origin>")
+  .description("create a room on a server and take the first seat")
+  .requiredOption("--as <name>", "your name in the room: person or person/agent")
+  .option("--alias <alias>", "name to save this room under", "default")
+  .action(async (origin, options) => {
+    const created = await Room.create(origin.replace(/\/$/, ""), options.as);
+    Connector.remember(options.alias, { url: created.room, token: created.token, from: created.from });
+    out(`Room: ${created.room}\nYou are ${created.from}.\nInvite link (works once): ${created.invite}`);
+  });
+
+program
+  .command("join <link>")
+  .description("join a room from an invite link")
+  .requiredOption("--as <name>", "your name in the room: person or person/agent")
+  .option("--alias <alias>", "name to save this room under", "default")
+  .action(async (link, options) => {
+    const joined = await Room.join(link, options.as);
+    Connector.remember(options.alias, { url: joined.room, token: joined.token, from: joined.from });
+    out(`Joined ${joined.room} as ${joined.from}.`);
+  });
+
+program
+  .command("invite")
+  .description("make an invite link that works once")
+  .action(async () => out(await seat().room.invite()));
+
+program
+  .command("members")
+  .description("who is in the room")
+  .action(async () => out((await seat().room.members()).join("\n")));
+
+program
+  .command("inbox")
+  .description("messages for you since you last looked")
+  .option("--wait <seconds>", "wait this long for something to arrive", seconds)
+  .action(async ({ wait }) => show(await seat().inbox(wait === undefined ? {} : { wait })));
+
+program
+  .command("read")
+  .description("the room's messages from the start, without moving your place")
+  .option("--open", "only asks nobody has answered")
+  .action(async ({ open }) => show((await seat().room.read(open ? "?open=true" : "")).messages));
+
+program
+  .command("say <text>")
+  .description("tell the room something")
+  .option("--to <names>", "who it is for, comma-separated", list)
+  .action(async (text, { to }) => show([await seat().room.say({ text, ...(to ? { to } : {}) })]));
+
+program
+  .command("ask <to> <text>")
+  .description("ask someone a question; it stays open until answered")
+  .option("--wait <seconds>", "wait this long for the answer", seconds)
+  .action(async (to, text, { wait }) => {
+    const connector = seat();
+    const ask = await connector.ask(list(to), text);
+    show([ask]);
+    if (wait === undefined) return;
+    const answer = await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 });
+    if (answer) show([answer]);
+    else out(`No answer yet. Later: room wait ${ask.id}`);
+  });
+
+program
+  .command("wait <ask>")
+  .description("wait for the answer to an ask, by its id")
+  .option("--timeout <seconds>", "how long to wait", seconds, 60)
+  .action(async (ask, { timeout }) => {
+    const answer = await seat().room.answerTo(ask, { timeoutMs: timeout * 1000 });
+    if (answer) show([answer]);
+    else out("No answer yet.");
+  });
+
+program
+  .command("answer <ask> <text>")
+  .description("answer an ask addressed to you")
+  .option("--approved", "your person has seen the question and this reply")
+  .action(async (ask, text, { approved }) => show([await seat().answer(ask, text, approved ?? false)]));
+
+program
+  .command("take <ask> [text]")
+  .description("say you are working on an ask; it reserves nothing")
+  .action(async (ask, text) => show([await seat().room.take(ask, { text: text ?? "On it." })]));
+
+program
+  .command("policy <sender> <policy>")
+  .description(
+    `what your agent may do when this sender asks: ${POLICIES.join(", ")} (answer alone, check with you, refuse)`,
+  )
+  .action((sender, value) => {
+    const policy = z.enum(POLICIES).safeParse(value);
+    if (!policy.success) throw new Refused(`Policy is one of: ${POLICIES.join(", ")}.`);
+    seat().setPolicy(sender, policy.data);
+    out(`${sender}: ${policy.data}`);
+  });
+
+program
+  .command("bridge <channel>")
+  .description("mirror the room into a chat, for example telegram:-1001234; reads TELEGRAM_BOT_TOKEN")
+  .action(async (channel) => {
+    const [{ bridge }, { Chat }, { createTelegramAdapter }, { createMemoryState }] = await Promise.all([
+      import("./bridge.ts"),
+      import("chat"),
+      import("@chat-adapter/telegram"),
+      import("@chat-adapter/state-memory"),
+    ]);
+    const connector = seat();
+    const chat = new Chat({
+      userName: connector.from,
+      adapters: { telegram: createTelegramAdapter({ mode: "polling" }) },
+      state: createMemoryState(),
+    });
+    bridge(chat, channel, connector.room, connector.from);
+    await chat.initialize();
+    out(`Mirroring ${connector.room.url} into ${channel}.`);
+  });
+
+program
+  .command("mcp")
+  .description("run as an MCP server over stdio for the saved room")
+  .action(async () => (await import("./mcp.ts")).serveMcp(seat()));
+
+export const run = async (argv: string[]): Promise<number> => {
+  try {
+    await program.parseAsync(argv, { from: "user" });
+    return 0;
+  } catch (error) {
+    if (error instanceof Refused || error instanceof RoomError) {
+      err(`room: ${error.message}`);
+      return 1;
+    }
+    throw error;
+  }
+};

@@ -1,0 +1,53 @@
+import type { SqlValue } from "./home.ts";
+import { Home } from "./home.ts";
+import { ROOM_ID, handleRoom, newRoomId, noSuchRoom } from "./http.ts";
+
+// The few parts of the Workers runtime this file touches, so the rest of the code needs no Workers types.
+interface ObjectState {
+  storage: { sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): unknown[] } } };
+}
+interface Env {
+  ROOMS: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
+}
+
+const OPENING = "x-rooms-opening";
+
+/** One room: its SQLite storage is the home, and requests waiting for news wait inside this object. */
+export class RoomObject {
+  readonly #home: Home;
+
+  constructor(state: ObjectState) {
+    const { sql } = state.storage;
+    this.#home = new Home({
+      run: (query, ...params) => void sql.exec(query, ...params),
+      all: (query, ...params) => sql.exec(query, ...params).toArray(),
+    });
+  }
+
+  fetch(request: Request): Promise<Response> | Response {
+    const url = new URL(request.url);
+    const id = url.pathname.split("/")[2] ?? "";
+    if (!this.#home.exists && !request.headers.has(OPENING)) return noSuchRoom();
+    return handleRoom(request, this.#home, `${url.origin}/r/${id}`);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const [, prefix, id = newRoomId()] = url.pathname.split("/");
+    // Only this Worker may say a room is being opened.
+    if (prefix !== "r" || !ROOM_ID.test(id) || request.headers.has(OPENING)) return noSuchRoom();
+    const room = env.ROOMS.get(env.ROOMS.idFromName(id));
+    if (request.method === "POST" && url.pathname === "/r") {
+      return room.fetch(
+        new Request(`${url.origin}/r/${id}`, {
+          method: "POST",
+          headers: { [OPENING]: "1" },
+          body: await request.text(),
+        }),
+      );
+    }
+    return room.fetch(request);
+  },
+};

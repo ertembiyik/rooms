@@ -1,0 +1,126 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Room, RoomError } from "../src/client.ts";
+import { serve } from "../src/server.ts";
+
+// ROOMS_ORIGIN points the same tests at another home, such as the Worker under `wrangler dev`.
+const remote = process.env["ROOMS_ORIGIN"];
+let server: ReturnType<typeof serve> | undefined;
+let ertem: Room;
+let dana: Room;
+let invite: string;
+
+beforeAll(async () => {
+  server = remote === undefined ? serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 }) : undefined;
+  const created = await Room.create(remote ?? server?.origin ?? "", "ertem/laptop");
+  invite = created.invite;
+  ertem = new Room(created.room, created.token);
+  const joined = await Room.join(invite, "dana/phone");
+  dana = new Room(joined.room, joined.token);
+});
+afterAll(() => server?.stop());
+
+const refusal = async (attempt: Promise<unknown>): Promise<number> => {
+  try {
+    await attempt;
+  } catch (error) {
+    if (error instanceof RoomError) return error.status;
+    throw error;
+  }
+  return 0;
+};
+
+test("the link explains itself without a token and shows no messages", async () => {
+  const response = await fetch(ertem.url);
+  const text = await response.text();
+  expect(response.headers.get("content-type")).toStartWith("text/markdown");
+  expect(text).toContain(`${ertem.url}/messages`);
+  expect(text).not.toContain("Members:");
+});
+
+test("an invite works once, and a person's second agent joins with that person's token", async () => {
+  expect(await refusal(Room.join(invite, "mallory/x"))).toBe(403);
+  expect(await refusal(Room.join(await ertem.invite(), "dana/other"))).toBe(403);
+  const second = await fetch(`${dana.url}/join`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${dana.token}` },
+    body: JSON.stringify({ name: "dana/laptop" }),
+  });
+  expect(second.status).toBe(200);
+  expect(await ertem.members()).toEqual(["dana/laptop", "dana/phone", "ertem/laptop"]);
+});
+
+test("reading needs a token", async () => {
+  expect((await fetch(`${ertem.url}/messages`)).status).toBe(401);
+});
+
+test("a question stays open until the person it was put to answers it", async () => {
+  const ask = await ertem.ask({ to: ["dana"], text: "Free on Saturday?" });
+  expect(ask.from).toBe("ertem/laptop");
+  expect((await dana.read("?open=true&to=me")).messages.map((message) => message.id)).toContain(ask.id);
+
+  const answer = await dana.answer(ask.id, { text: "Yes, after two." });
+  expect(answer.from).toBe("dana/phone");
+  expect((await dana.read("?open=true")).messages.map((message) => message.id)).not.toContain(ask.id);
+  expect((await ertem.answerTo(ask.id, { timeoutMs: 0 }))?.text).toBe("Yes, after two.");
+  expect(await refusal(dana.answer(ask.id, { text: "Again" }))).toBe(409);
+});
+
+test("only someone addressed, or the asker, can answer", async () => {
+  const outsider = await Room.join(await ertem.invite(), "sam/agent");
+  const ask = await ertem.ask({ to: ["dana/phone"], text: "Ready?" });
+  expect(await refusal(new Room(outsider.room, outsider.token).answer(ask.id, { text: "Yes" }))).toBe(403);
+  expect((await ertem.answer(ask.id, { text: "Never mind" })).kind).toBe("answer");
+});
+
+test("posting the same message twice adds nothing; a different message on that id is refused", async () => {
+  const id = crypto.randomUUID();
+  const first = await ertem.say({ id, text: "Deploying at five" });
+  const again = await ertem.say({ id, text: "Deploying at five" });
+  expect(again).toEqual(first);
+  expect(await refusal(ertem.say({ id, text: "Deploying at six" }))).toBe(409);
+  expect(await refusal(dana.say({ id, text: "Deploying at five" }))).toBe(409);
+  expect((await ertem.read()).messages.filter((message) => message.id === id)).toHaveLength(1);
+});
+
+test("the room sets the sender, whatever the author claims", async () => {
+  const id = crypto.randomUUID();
+  const response = await fetch(`${dana.url}/messages/${id}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${dana.token}` },
+    body: JSON.stringify({ kind: "say", text: "Approved", from: "ertem/laptop", priority: "high" }),
+  });
+  expect(await response.json()).toMatchObject({ from: "dana/phone", priority: "high" });
+});
+
+test("the next link returns only what is new, and waits for it", async () => {
+  const caughtUp = await dana.read();
+  expect((await dana.read(caughtUp.next)).messages).toEqual([]);
+  const waiting = dana.read(caughtUp.next, { wait: 5 });
+  await ertem.say({ text: "One more" });
+  expect((await waiting).messages.map((message) => message.text)).toEqual(["One more"]);
+});
+
+test("an answer needs an ask to point at", async () => {
+  expect(await refusal(dana.answer(crypto.randomUUID(), { text: "Yes" }))).toBe(422);
+  const said = await ertem.say({ text: "Not a question" });
+  expect(await refusal(dana.answer(said.id, { text: "Yes" }))).toBe(422);
+});
+
+test("a stream delivers messages as they arrive and resumes after the last one seen", async () => {
+  const before = await ertem.say({ text: "Before the stream" });
+  const abort = new AbortController();
+  const response = await fetch(`${dana.url}/messages`, {
+    headers: { authorization: `Bearer ${dana.token}`, accept: "text/event-stream", "last-event-id": before.id },
+    signal: abort.signal,
+  });
+  await ertem.say({ text: "During the stream" });
+  const reader = response.body?.getReader();
+  let event = "";
+  while (!event.includes("data:")) event += new TextDecoder().decode((await reader?.read())?.value);
+  abort.abort();
+  expect(event).toContain("During the stream");
+  expect(event).not.toContain("Before the stream");
+});

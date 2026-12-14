@@ -1,0 +1,314 @@
+import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
+import { Draft, Message, Name, isFor, person, stable } from "./message.ts";
+
+export type SqlValue = string | number | null;
+
+/** The whole storage contract: a home is anything that can run these two calls on SQLite. */
+export interface Sql {
+  run(query: string, ...params: SqlValue[]): void;
+  all(query: string, ...params: SqlValue[]): unknown[];
+}
+
+export interface Problem {
+  status: 400 | 401 | 403 | 404 | 409 | 422 | 429;
+  type: string;
+  title: string;
+  detail: string;
+  retryAfter?: number;
+}
+
+export type Outcome<T> = { ok: true; value: T } | { ok: false; problem: Problem };
+
+const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
+const fail = (status: Problem["status"], type: string, title: string, detail: string): Outcome<never> => ({
+  ok: false,
+  problem: { status, type: `urn:rooms:problem:${type}`, title, detail },
+});
+
+const Row = z.object({ seq: z.number(), json: z.string(), closed: z.number() });
+const hash = (secret: string): string => createHash("sha256").update(secret).digest("hex");
+const secret = (): string => randomBytes(32).toString("base64url");
+
+const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const POSTS_PER_MINUTE = 60;
+const PAGE = 100;
+
+export interface ReadQuery {
+  after?: string | undefined;
+  limit?: number | undefined;
+  open?: boolean | undefined;
+  re?: string | undefined;
+  /** Only messages addressed to this member or to everyone. */
+  to?: string | undefined;
+}
+
+export interface Page {
+  messages: Message[];
+  cursor: string;
+}
+
+export class Home {
+  readonly #sql: Sql;
+  readonly #now: () => number;
+  readonly #waiters = new Set<() => void>();
+  readonly #recent = new Map<string, number[]>();
+
+  constructor(sql: Sql, now: () => number = Date.now) {
+    this.#sql = sql;
+    this.#now = now;
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT, closed INTEGER NOT NULL DEFAULT 0)",
+    );
+    sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
+    sql.run("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
+    );
+  }
+
+  get exists(): boolean {
+    return this.#sql.all("SELECT 1 FROM members LIMIT 1").length > 0;
+  }
+
+  /** The first member of a new room. Fails once the room has anyone in it. */
+  open(name: string): Outcome<{ from: string; token: string; invite: string }> {
+    if (this.exists) return fail(409, "room-exists", "Room exists", "This room already has members; join it instead.");
+    const parsed = Name.safeParse(name);
+    if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
+    return ok({ from: parsed.data, token: this.#admit(parsed.data), invite: this.invite() });
+  }
+
+  invite(): string {
+    const value = secret();
+    this.#sql.run("INSERT INTO invites(secret, expires) VALUES (?, ?)", hash(value), this.#now() + INVITE_TTL_MS);
+    return value;
+  }
+
+  member(token: string | undefined): string | undefined {
+    if (!token) return undefined;
+    const [row] = this.#sql.all("SELECT name FROM members WHERE token = ?", hash(token));
+    return z.object({ name: z.string() }).optional().parse(row)?.name;
+  }
+
+  members(): string[] {
+    return z
+      .array(z.object({ name: z.string() }))
+      .parse(this.#sql.all("SELECT name FROM members ORDER BY name"))
+      .map((row) => row.name);
+  }
+
+  inviteIsLive(invite: string | undefined): boolean {
+    if (!invite) return false;
+    return (
+      this.#sql.all("SELECT 1 FROM invites WHERE secret = ? AND used = 0 AND expires > ?", hash(invite), this.#now())
+        .length > 0
+    );
+  }
+
+  /** A new person needs an invite. A further agent of a person already here needs that person's token instead. */
+  join(input: {
+    name: unknown;
+    invite?: string | undefined;
+    sponsor?: string | undefined;
+  }): Outcome<{ from: string; token: string }> {
+    const parsed = Name.safeParse(input.name);
+    if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
+    const name = parsed.data;
+    const names = this.members();
+    if (names.includes(name))
+      return fail(409, "name-taken", "Name taken", `\`${name}\` is already in this room. Pick another name.`);
+
+    if (input.sponsor !== undefined) {
+      if (person(input.sponsor) !== person(name)) {
+        return fail(
+          403,
+          "not-your-name",
+          "Not your name",
+          `Your token belongs to \`${person(input.sponsor)}\`, so it can only add \`${person(input.sponsor)}/<agent>\`.`,
+        );
+      }
+      return ok({ from: name, token: this.#admit(name) });
+    }
+
+    if (!this.inviteIsLive(input.invite)) {
+      return fail(
+        403,
+        "bad-invite",
+        "Invite not valid",
+        "The invite is missing, used or expired. Ask a member for a new invite link.",
+      );
+    }
+    if (names.some((existing) => person(existing) === person(name))) {
+      return fail(
+        403,
+        "person-taken",
+        "Person already here",
+        `\`${person(name)}\` is already in this room. Their agents join with that person's token, not an invite.`,
+      );
+    }
+    this.#sql.run("UPDATE invites SET used = 1 WHERE secret = ?", hash(input.invite ?? ""));
+    return ok({ from: name, token: this.#admit(name) });
+  }
+
+  get(id: string): Message | undefined {
+    return this.#rows("SELECT seq, json, closed FROM messages WHERE id = ?", id)[0]?.message;
+  }
+
+  post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
+    if (!z.uuid().safeParse(id).success)
+      return fail(
+        422,
+        "bad-id",
+        "Invalid id",
+        "The last path segment must be a UUID you generate, for example with `uuidgen`.",
+      );
+    const draft = Draft.safeParse(body);
+    if (!draft.success) return fail(422, "bad-message", "Invalid message", z.prettifyError(draft.error));
+
+    const stored = this.get(id);
+    if (stored) {
+      const { id: _id, from: author, at: _at, ...content } = stored;
+      if (author === from && stable(content) === stable(draft.data)) return ok({ created: false, message: stored });
+      return fail(
+        409,
+        "id-in-use",
+        "Id already used",
+        "A different message already has this id. Generate a new UUID for a new message.",
+      );
+    }
+
+    const limited = this.#throttle(from);
+    if (limited) return limited;
+
+    const { kind, re } = draft.data;
+    if (re !== undefined && (kind === "answer" || kind === "take")) {
+      const [target] = this.#rows("SELECT seq, json, closed FROM messages WHERE id = ?", re);
+      if (!target || target.message.kind !== "ask")
+        return fail(
+          422,
+          "no-such-ask",
+          "No such ask",
+          `\`re\` must be the id of an ask in this room; ${re} is not one.`,
+        );
+      if (target.closed)
+        return fail(
+          409,
+          "ask-closed",
+          "Ask already closed",
+          "That ask has already been answered. Read it with `?re=<ask id>` to see the answer.",
+        );
+      const asker = target.message.from === from;
+      if (kind === "take" ? !isFor(target.message, from) : !asker && !isFor(target.message, from)) {
+        return fail(
+          403,
+          "not-addressed",
+          "Not addressed to you",
+          `That ask is addressed to ${(target.message.to ?? []).join(", ")}, not to \`${from}\`.`,
+        );
+      }
+      if (kind === "answer") this.#sql.run("UPDATE messages SET closed = 1 WHERE id = ?", re);
+    }
+
+    const message: Message = { ...draft.data, id, from, at: new Date(this.#now()).toISOString() };
+    this.#sql.run(
+      "INSERT INTO messages(id, json, kind, re) VALUES (?, ?, ?, ?)",
+      id,
+      JSON.stringify(message),
+      kind,
+      re ?? null,
+    );
+    for (const wake of this.#waiters) wake();
+    return ok({ created: true, message });
+  }
+
+  read(query: ReadQuery = {}): Outcome<Page> {
+    let after = 0;
+    if (query.after !== undefined) {
+      after = Number.parseInt(query.after.replace(/^c/, ""), 36);
+      if (!/^c[0-9a-z]+$/.test(query.after) || !Number.isSafeInteger(after)) {
+        return fail(
+          400,
+          "bad-cursor",
+          "Invalid cursor",
+          'Use the `rel="next"` link from the previous response unchanged, or omit `after` to start from the beginning.',
+        );
+      }
+    }
+    const limit = Math.min(Math.max(query.limit ?? PAGE, 1), PAGE);
+    const where = [
+      "seq > ?",
+      ...(query.open ? ["kind = 'ask' AND closed = 0"] : []),
+      ...(query.re === undefined ? [] : ["re = ?"]),
+    ];
+    const messages: Message[] = [];
+    // A page thinned by `to` keeps scanning, so an empty answer always means "caught up".
+    for (;;) {
+      const params = [after, ...(query.re === undefined ? [] : [query.re]), limit];
+      const rows = this.#rows(
+        `SELECT seq, json, closed FROM messages WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`,
+        ...params,
+      );
+      for (const row of rows) {
+        after = row.seq;
+        if (query.to === undefined || isFor(row.message, query.to)) messages.push(row.message);
+      }
+      if (messages.length > 0 || rows.length < limit) break;
+    }
+    return ok({ messages, cursor: `c${after.toString(36)}` });
+  }
+
+  /** Resolves on the next accepted message, or when the time runs out or the caller goes away. */
+  nextPost(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.#waiters.delete(done);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.#waiters.add(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  seqOf(id: string): string | undefined {
+    const [row] = this.#rows("SELECT seq, json, closed FROM messages WHERE id = ?", id);
+    return row && `c${row.seq.toString(36)}`;
+  }
+
+  #admit(name: string): string {
+    const token = secret();
+    this.#sql.run("INSERT INTO members(name, token) VALUES (?, ?)", name, hash(token));
+    return token;
+  }
+
+  #throttle(from: string): Outcome<never> | undefined {
+    const now = this.#now();
+    const recent = (this.#recent.get(from) ?? []).filter((at) => at > now - 60_000);
+    const oldest = recent[0];
+    if (recent.length >= POSTS_PER_MINUTE && oldest !== undefined) {
+      const retryAfter = Math.ceil((oldest + 60_000 - now) / 1000);
+      return {
+        ok: false,
+        problem: {
+          status: 429,
+          type: "urn:rooms:problem:too-fast",
+          title: "Too many messages",
+          detail: `At most ${POSTS_PER_MINUTE} messages a minute. Retry in ${retryAfter} s.`,
+          retryAfter,
+        },
+      };
+    }
+    this.#recent.set(from, [...recent, now]);
+    return undefined;
+  }
+
+  #rows(query: string, ...params: SqlValue[]): { seq: number; closed: boolean; message: Message }[] {
+    return z
+      .array(Row)
+      .parse(this.#sql.all(query, ...params))
+      .map((row) => ({ seq: row.seq, closed: row.closed === 1, message: Message.parse(JSON.parse(row.json)) }));
+  }
+}
