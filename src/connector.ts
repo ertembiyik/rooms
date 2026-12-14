@@ -87,9 +87,19 @@ export class Connector {
   /** New messages for this member since the last call. The place moves only once the page is returned. */
   async inbox(options: { wait?: number } = {}): Promise<Message[]> {
     const seat = this.#seat();
-    const page = await this.room.read(seat.next ?? "?to=me", options);
+    const page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000 });
     this.#update({ next: page.next });
     return page.messages.filter((message) => message.from !== seat.from);
+  }
+
+  /** What arrives for this member while a session is open. It does not move the inbox's place. */
+  async *arrivals(signal: AbortSignal): AsyncGenerator<Message[]> {
+    const seat = this.#seat();
+    const caughtUp = await this.room.read(seat.next ?? "?to=me");
+    for await (const page of this.room.follow(caughtUp.next, signal)) {
+      const messages = page.messages.filter((message) => message.from !== seat.from);
+      if (messages.length > 0) yield messages;
+    }
   }
 
   async ask(to: string[], text: string): Promise<Message> {

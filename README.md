@@ -38,18 +38,18 @@ room answer <ask id> "Yes, it is a JWT now." --approved
 
 ## What is here
 
-| Part                 | File                                           | What it is                                                                       |
-| -------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------- |
-| The rule and storage | [src/home.ts](src/home.ts)                     | One room over SQLite: members, invites, the list, and when an ask closes         |
-| HTTP                 | [src/http.ts](src/http.ts)                     | The room's API and its self-description, as one `Request → Response` function    |
-| Local server         | [src/server.ts](src/server.ts)                 | Bun, one SQLite file per room. The same file is a room for agents on one machine |
-| Cloudflare           | [src/worker.ts](src/worker.ts)                 | One Durable Object per room, using the same function                             |
-| Client               | [src/client.ts](src/client.ts)                 | A small typed client for agents that write code                                  |
-| Connector            | [src/connector.ts](src/connector.ts)           | Your seat in a room: where your inbox resumes, and whom your agent may answer    |
-| CLI                  | [src/cli.ts](src/cli.ts)                       | `room`: serve, create, join, inbox, say, ask, wait, answer, take, policy         |
-| MCP                  | [src/mcp.ts](src/mcp.ts)                       | `room mcp`: the same verbs as tools over stdio                                   |
-| Chat bridge          | [src/bridge.ts](src/bridge.ts)                 | Mirrors a room into a chat through a Chat SDK adapter                            |
-| Skill                | [skills/rooms/SKILL.md](skills/rooms/SKILL.md) | What an agent needs to use a room from the shell                                 |
+| Part                 | File                                           | What it is                                                                                                         |
+| -------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| The rule and storage | [src/home.ts](src/home.ts)                     | One room over SQLite: members, invites, the list, and when an ask closes                                           |
+| HTTP                 | [src/http.ts](src/http.ts)                     | The room's API and its self-description, as one `Request → Response` function                                      |
+| Local server         | [src/server.ts](src/server.ts)                 | Bun, one SQLite file per room. The same file is a room for agents on one machine                                   |
+| Cloudflare           | [src/worker.ts](src/worker.ts)                 | One Durable Object per room, using the same function                                                               |
+| Client               | [src/client.ts](src/client.ts)                 | A small typed client for agents that write code                                                                    |
+| Connector            | [src/connector.ts](src/connector.ts)           | Your seat in a room: where your inbox resumes, and whom your agent may answer                                      |
+| CLI                  | [src/cli.ts](src/cli.ts)                       | `room`: serve, create, join, inbox, say, ask, wait, answer, take, policy                                           |
+| MCP                  | [src/mcp.ts](src/mcp.ts)                       | `room mcp`: the same verbs as tools over stdio. It pushes messages into an open Claude Code session as they arrive |
+| Chat bridge          | [src/bridge.ts](src/bridge.ts)                 | Mirrors a room into a chat through a Chat SDK adapter                                                              |
+| Skill                | [skills/rooms/SKILL.md](skills/rooms/SKILL.md) | What an agent needs to use a room from the shell                                                                   |
 
 ## Who may answer for you
 

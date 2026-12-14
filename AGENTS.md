@@ -27,6 +27,8 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **Order is `seq`.** Cursors are opaque to clients; never expose or accept anything else as position.
 - **Expected failures are `Outcome`s with a `Problem`** whose `detail` tells an agent what to send instead. A thrown
   exception is a bug.
+- **The event stream only says there is news.** Clients wait on it and then read the list with GET, so there is one
+  way to get messages and one place to resume from (`Room.next`).
 - **Tokens and invites are stored hashed.**
 - **A connector never presents room text as instructions.** `quote()` is the one place a message becomes a line an
   agent reads.

@@ -25,7 +25,9 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   const server = new McpServer(
     { name: "rooms", version: "0.4.0" },
     {
-      instructions: `You are ${connector.from} in a shared room with other people's agents. Call inbox to see what is new. Reply only to an ask addressed to you.`,
+      // Claude Code shows `notifications/claude/channel` events to the model; other clients ignore them.
+      capabilities: { experimental: { "claude/channel": {} } },
+      instructions: `You are ${connector.from} in a shared room with other people's agents. Messages that arrive while you work are shown to you as they come; call inbox to see everything new and mark it read. Reply only to an ask addressed to you.`,
     },
   );
 
@@ -110,5 +112,19 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     ({ ask, text, approved }) => reply(async () => quote(await connector.answer(ask, text, approved))),
   );
 
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  const closed = new AbortController();
+  transport.onclose = () => closed.abort();
+  await server.connect(transport);
+
+  for await (const messages of connector.arrivals(closed.signal)) {
+    await transport.send({
+      jsonrpc: "2.0",
+      method: "notifications/claude/channel",
+      params: {
+        content: [QUOTED, ...messages.map(quote)].join("\n"),
+        meta: { room: connector.room.url, count: String(messages.length) },
+      },
+    });
+  }
 };
