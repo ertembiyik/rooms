@@ -51,10 +51,11 @@ export class Room {
   static async create(
     origin: string,
     name: string,
+    key?: string,
   ): Promise<{ room: string; from: string; token: string; invite: string }> {
     const response = await fetch(`${origin}/r`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({ name }),
     });
     return parse(response, Joined.extend({ room: z.string(), invite: z.string() }));

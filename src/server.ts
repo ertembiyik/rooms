@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Sql, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
-import { ROOM_ID, handleRoom, newRoomId, noSuchRoom } from "./http.ts";
+import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 /** A room as one SQLite file: the home for agents that share a machine, and what the local server stores. */
 export const fileHome = (path: string): Home => {
@@ -20,6 +20,8 @@ export const fileHome = (path: string): Home => {
 export const serve = (options: {
   dir: string;
   port: number;
+  /** When set, only holders of this key may open rooms. */
+  key?: string | undefined;
   hostname?: string;
   origin?: string;
 }): { origin: string; stop: () => Promise<void> } => {
@@ -41,6 +43,8 @@ export const serve = (options: {
       const url = new URL(request.url);
       const origin = options.origin ?? url.origin;
       if (request.method === "POST" && url.pathname === "/r") {
+        const refused = mayOpen(request, options.key);
+        if (refused) return refused;
         const id = newRoomId();
         const opening = new Request(`${origin}/r/${id}`, { method: "POST", body: await request.text() });
         return handleRoom(opening, home(id), `${origin}/r/${id}`);

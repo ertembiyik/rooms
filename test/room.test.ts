@@ -124,3 +124,10 @@ test("a stream delivers messages as they arrive and resumes after the last one s
   expect(event).toContain("During the stream");
   expect(event).not.toContain("Before the stream");
 });
+
+test("a host with a key opens rooms only for its holders", async () => {
+  const guarded = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0, key: "host-key" });
+  expect(await refusal(Room.create(guarded.origin, "sam/laptop"))).toBe(401);
+  expect((await Room.create(guarded.origin, "sam/laptop", "host-key")).from).toBe("sam/laptop");
+  await guarded.stop();
+});

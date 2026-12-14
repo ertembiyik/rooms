@@ -14,7 +14,9 @@
     "verify": "bun fmt --check && bun check && bun run lint && bun test",
     "lint": "oxlint",
     "dev:worker": "wrangler dev",
-    "prepare": "husky"
+    "prepare": "husky",
+    "build": "bun scripts/build.ts",
+    "art": "bun scripts/art.ts"
   },
   "dependencies": {
     "@chat-adapter/state-memory": "^4.45.0",

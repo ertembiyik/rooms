@@ -1,0 +1,24 @@
+{
+  "description": "Shows the agent what arrived in its room: when a session starts, and at the end of a turn before it stops.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh",
+            "args": ["session-start"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/inbox.sh", "args": ["stop"], "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

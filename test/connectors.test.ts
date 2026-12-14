@@ -97,6 +97,43 @@ test("the same seat works as MCP tools, room text arrives as a quotation, and ne
   await client.close();
 });
 
+test("a hook hands a session what arrived: as context when it starts, and as a reason to keep going when it would stop", async () => {
+  await room("dana", "inbox");
+  const hook = async (event: string, input: string): Promise<unknown> => {
+    const child = Bun.spawn(["bun", bin, "hook", event], {
+      env: { ...process.env, ROOMS_HOME: homes.dana },
+      stdin: new Blob([input]),
+      stdout: "pipe",
+    });
+    const text = await new Response(child.stdout).text();
+    return text ? JSON.parse(text) : undefined;
+  };
+  expect(await hook("stop", "{}")).toBeUndefined();
+
+  await room("sam", "say", "Build is green", "--to", "dana");
+  expect(await hook("stop", '{"stop_hook_active":true}')).toBeUndefined();
+  expect(await hook("stop", "{}")).toMatchObject({
+    decision: "block",
+    reason: expect.stringContaining('sam/laptop to dana wrote: "Build is green"'),
+  });
+  expect(await hook("stop", "{}")).toBeUndefined();
+
+  await room("sam", "say", "Merged", "--to", "dana");
+  expect(await hook("session-start", "")).toMatchObject({
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: expect.stringContaining("Merged") },
+  });
+});
+
+test("a machine that has joined no room has a silent hook", async () => {
+  const child = Bun.spawn(["bun", bin, "hook", "stop"], {
+    env: { ...process.env, ROOMS_HOME: mkdtempSync(join(tmpdir(), "rooms-none-")) },
+    stdin: new Blob(["{}"]),
+    stdout: "pipe",
+  });
+  expect(await new Response(child.stdout).text()).toBe("");
+  expect(await child.exited).toBe(0);
+});
+
 test("a room in one SQLite file is shared by everything that opens the file", () => {
   const path = join(mkdtempSync(join(tmpdir(), "rooms-file-")), "room.sqlite");
   const first = fileHome(path);

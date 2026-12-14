@@ -136,6 +136,7 @@ Content-Type: application/json
   token instead of an invite, and can only take a name under that person.
 - A server creates a room on `POST /r` with `{"name":"…"}`, answering `201` with the room URL, the first member's
   token and one invite link.
+- A host MAY require a key of its own, sent as a Bearer token, before it opens a room.
 - The token is a Bearer token (RFC 6750) and is revocable. `GET /r/design/members` lists names.
 - For a client that cannot set headers, a room MAY accept the token as the `access_token` query parameter that
   RFC 6750 §2.3 defines, with that section's warnings: it ends up in logs.
