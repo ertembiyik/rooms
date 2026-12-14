@@ -124,19 +124,74 @@ export class Room {
     return this.#put({ kind: "take", ...input, re });
   }
 
+  /**
+   * The page at `from`, waiting up to `timeoutMs` for it to have something in it.
+   * The room's event stream is only the signal that there is news; the list is always read with GET.
+   */
+  async next(from: string, options: { timeoutMs: number; signal?: AbortSignal }): Promise<Page> {
+    let page = await this.read(from);
+    if (page.messages.length > 0 || options.timeoutMs <= 0) return page;
+    const until = AbortSignal.any([
+      AbortSignal.timeout(options.timeoutMs),
+      ...(options.signal ? [options.signal] : []),
+    ]);
+    while (page.messages.length === 0 && !until.aborted) {
+      await this.#news(page.next, until);
+      if (!until.aborted) page = await this.read(page.next);
+    }
+    return page;
+  }
+
+  /** Every page from `from` onward, as it arrives, until the signal aborts. */
+  async *follow(from: string, signal: AbortSignal): AsyncGenerator<Page> {
+    let place = from;
+    while (!signal.aborted) {
+      const page = await this.next(place, { timeoutMs: 24 * 60 * 60 * 1000, signal });
+      place = page.next;
+      if (page.messages.length > 0) yield page;
+    }
+  }
+
   /** Waits for the answer to an ask. Safe to call again after a restart: it needs only the ask's id. */
   async answerTo(ask: string, options: { timeoutMs: number; signal?: AbortSignal }): Promise<Message | undefined> {
     const deadline = Date.now() + options.timeoutMs;
     let from = `?re=${ask}`;
     for (;;) {
-      const left = Math.ceil((deadline - Date.now()) / 1000);
-      const page = await this.read(from, {
-        wait: Math.max(Math.min(left, 30), 0),
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
+      const page = await this.next(from, { ...options, timeoutMs: deadline - Date.now() });
       const answer = page.messages.find((message) => message.kind === "answer");
-      if (answer || left <= 0) return answer;
+      if (answer || page.messages.length === 0) return answer;
       from = page.next;
+    }
+  }
+
+  /** Resolves when the stream at `place` carries a message, or `until` aborts. */
+  async #news(place: string, until: AbortSignal): Promise<void> {
+    const connection = new AbortController();
+    const hangUp = (): void => connection.abort();
+    until.addEventListener("abort", hangUp, { once: true });
+    try {
+      const response = await fetch(place, {
+        headers: { ...this.#headers(), accept: "text/event-stream" },
+        signal: connection.signal,
+      });
+      if (!response.ok || !response.body) throw new RoomError(response.status, "No stream", await response.text());
+      const decoder = new TextDecoder();
+      let seen = "";
+      const reader = response.body.getReader();
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        seen = (seen + decoder.decode(z.instanceof(Uint8Array).parse(chunk.value), { stream: true })).slice(-4096);
+        if (/^data:/m.test(seen)) return;
+      }
+    } catch (error) {
+      if (until.aborted) return;
+      // A dropped or refused stream is retried by the caller's next read; pause so a dead server is not hammered.
+      if (error instanceof RoomError && error.status < 500) throw error;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1000);
+      });
+    } finally {
+      until.removeEventListener("abort", hangUp);
+      connection.abort();
     }
   }
 
