@@ -79,16 +79,13 @@ export class Connector {
   }
 
   static open(alias?: string): Connector {
-    const state = load();
-    const name = alias ?? state.current;
-    const seat = name === undefined ? undefined : state.rooms[name];
-    if (name === undefined || seat === undefined)
-      throw new Refused(
-        alias
-          ? `No room saved as \`${alias}\`. Known: ${Object.keys(state.rooms).join(", ") || "none"}.`
-          : "No room yet. Run `room join <invite link> --as <you>/<agent>` or `room create <origin> --as <you>/<agent>`.",
-      );
-    return new Connector(name, seat);
+    const saved = Connector.saved(alias);
+    if (saved) return saved;
+    throw new Refused(
+      alias
+        ? `No room saved as \`${alias}\`. Known: ${Object.keys(load().rooms).join(", ") || "none"}.`
+        : "No room yet. Run `room join <invite link> --as <you>/<agent>` or `room create <origin> --as <you>/<agent>`.",
+    );
   }
 
   get from(): string {
@@ -136,16 +133,16 @@ export class Connector {
 
   /** `approved` says this member's person has seen the question and the reply. */
   async answer(ask: string, text: string, approved: boolean): Promise<Message> {
-    const page = await this.room.read(`?open=true&to=me`);
-    const question = page.messages.find((message) => message.id === ask);
-    const policy = question ? this.policyFor(question.from) : "auto";
+    const question = await this.room.get(ask);
+    // Answering your own ask withdraws it; that needs nobody's leave.
+    const policy = question.from === this.from ? "auto" : this.policyFor(question.from);
     if (policy === "never")
       throw new Refused(
-        `Your person does not allow answering ${question?.from}. Do not answer; tell your person if it matters.`,
+        `Your person does not allow answering ${question.from}. Do not answer; tell your person if it matters.`,
       );
     if (policy === "confirm" && !approved) {
       throw new Refused(
-        `Your person has not allowed answering ${question?.from} without checking. Show them the question and your draft reply; once they agree, answer again as approved. They can allow this sender for good with \`room policy ${question?.from} auto\`.`,
+        `Your person has not allowed answering ${question.from} without checking. Show them the question and your draft reply; once they agree, answer again as approved. They can allow this sender for good with \`room policy ${question.from} auto\`.`,
       );
     }
     return this.room.answer(ask, { text });

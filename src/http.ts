@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Home, Outcome, Problem, ReadQuery } from "./home.ts";
+import type { Home, Outcome, Page, Problem, ReadQuery } from "./home.ts";
 import { MAX_TEXT } from "./message.ts";
 
 const MAX_WAIT_S = 60;
@@ -143,7 +143,7 @@ export const handleRoom = async (request: Request, home: Home, room: string): Pr
     return new Response(
       describe(room, home, { members: me !== undefined || live, invite: live ? invite : undefined }),
       {
-        headers: { "content-type": "text/markdown; charset=utf-8", vary: "accept" },
+        headers: { "content-type": "text/markdown; charset=utf-8" },
       },
     );
   }
@@ -212,6 +212,18 @@ export const handleRoom = async (request: Request, home: Home, room: string): Pr
   }
 };
 
+/** `page` if it holds something; otherwise the next page, waiting up to `ms` for one that does. */
+const settle = async (home: Home, filters: ReadQuery, page: Page, ms: number, signal: AbortSignal): Promise<Page> => {
+  const deadline = Date.now() + ms;
+  let current = page;
+  while (current.messages.length === 0 && Date.now() < deadline && !signal.aborted) {
+    await home.nextPost(deadline - Date.now(), signal);
+    const next = home.read({ ...filters, after: current.cursor });
+    if (next.ok) current = next.value;
+  }
+  return current;
+};
+
 const messages = async (request: Request, url: URL, home: Home, room: string, me: string): Promise<Response> => {
   const param = (name: string): string | undefined => url.searchParams.get(name) ?? undefined;
   const filters: ReadQuery = {
@@ -233,9 +245,7 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
       start: (controller) => controller.enqueue(encoder.encode(": connected\n\n")),
       async pull(controller) {
         while (page.messages.length === 0 && !request.signal.aborted) {
-          await home.nextPost(KEEP_ALIVE_MS, request.signal);
-          const next = home.read({ ...filters, after: page.cursor });
-          if (next.ok) page = next.value;
+          page = await settle(home, filters, page, KEEP_ALIVE_MS, request.signal);
           if (page.messages.length === 0) controller.enqueue(encoder.encode(": waiting\n\n"));
         }
         if (request.signal.aborted) return controller.close();
@@ -247,19 +257,14 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
     return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
   }
 
-  let page = first.value;
-  const deadline = Date.now() + waitSeconds(request) * 1000;
-  while (page.messages.length === 0 && Date.now() < deadline && !request.signal.aborted) {
-    await home.nextPost(deadline - Date.now(), request.signal);
-    const next = home.read({ ...filters, after: page.cursor });
-    if (next.ok) page = next.value;
-  }
+  const wait = waitSeconds(request);
+  const page = await settle(home, filters, first.value, wait * 1000, request.signal);
   const next = new URL(`${room}/messages`);
   for (const key of ["open", "re", "to", "limit"])
     if (param(key) !== undefined) next.searchParams.set(key, param(key) ?? "");
   next.searchParams.set("after", page.cursor);
   return json(200, page.messages, {
     link: `<${next.href}>; rel="next"`,
-    ...(waitSeconds(request) > 0 ? { "preference-applied": "wait" } : {}),
+    ...(wait > 0 ? { "preference-applied": "wait" } : {}),
   });
 };

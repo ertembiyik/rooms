@@ -26,7 +26,12 @@ const fail = (status: Problem["status"], type: string, title: string, detail: st
   problem: { status, type: `urn:rooms:problem:${type}`, title, detail },
 });
 
-const Row = z.object({ seq: z.number(), json: z.string(), closed: z.number() });
+const Row = z.object({ seq: z.number(), json: z.string() });
+const ROWS = "SELECT seq, json FROM messages";
+const UNANSWERED = "NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.re = messages.id AND reply.kind = 'answer')";
+
+/** What `re` on an answer or a take points at. An ask is answered exactly when the list holds an answer to it. */
+type Target = { is: "nothing" } | { is: "open"; ask: Message } | { is: "answered"; ask: Message };
 const hash = (secret: string): string => createHash("sha256").update(secret).digest("hex");
 const secret = (): string => randomBytes(32).toString("base64url");
 
@@ -58,7 +63,7 @@ export class Home {
     this.#sql = sql;
     this.#now = now;
     sql.run(
-      "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT, closed INTEGER NOT NULL DEFAULT 0)",
+      "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT)",
     );
     sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
     sql.run("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
@@ -152,7 +157,7 @@ export class Home {
   }
 
   get(id: string): Message | undefined {
-    return this.#rows("SELECT seq, json, closed FROM messages WHERE id = ?", id)[0]?.message;
+    return this.#rows(`${ROWS} WHERE id = ?`, id)[0]?.message;
   }
 
   post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
@@ -183,31 +188,8 @@ export class Home {
 
     const { kind, re } = draft.data;
     if (re !== undefined && (kind === "answer" || kind === "take")) {
-      const [target] = this.#rows("SELECT seq, json, closed FROM messages WHERE id = ?", re);
-      if (!target || target.message.kind !== "ask")
-        return fail(
-          422,
-          "no-such-ask",
-          "No such ask",
-          `\`re\` must be the id of an ask in this room; ${re} is not one.`,
-        );
-      if (target.closed)
-        return fail(
-          409,
-          "ask-closed",
-          "Ask already closed",
-          "That ask has already been answered. Read it with `?re=<ask id>` to see the answer.",
-        );
-      const asker = target.message.from === from;
-      if (kind === "take" ? !isFor(target.message, from) : !asker && !isFor(target.message, from)) {
-        return fail(
-          403,
-          "not-addressed",
-          "Not addressed to you",
-          `That ask is addressed to ${(target.message.to ?? []).join(", ")}, not to \`${from}\`.`,
-        );
-      }
-      if (kind === "answer") this.#sql.run("UPDATE messages SET closed = 1 WHERE id = ?", re);
+      const refused = this.#respond(from, kind, this.#target(re), re);
+      if (refused) return refused;
     }
 
     const message: Message = { ...draft.data, id, from, at: new Date(this.#now()).toISOString() };
@@ -238,17 +220,14 @@ export class Home {
     const limit = Math.min(Math.max(query.limit ?? PAGE, 1), PAGE);
     const where = [
       "seq > ?",
-      ...(query.open ? ["kind = 'ask' AND closed = 0"] : []),
+      ...(query.open ? [`kind = 'ask' AND ${UNANSWERED}`] : []),
       ...(query.re === undefined ? [] : ["re = ?"]),
     ];
     const messages: Message[] = [];
     // A page thinned by `to` keeps scanning, so an empty answer always means "caught up".
     for (;;) {
       const params = [after, ...(query.re === undefined ? [] : [query.re]), limit];
-      const rows = this.#rows(
-        `SELECT seq, json, closed FROM messages WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`,
-        ...params,
-      );
+      const rows = this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params);
       for (const row of rows) {
         after = row.seq;
         if (query.to === undefined || isFor(row.message, query.to)) messages.push(row.message);
@@ -274,8 +253,45 @@ export class Home {
   }
 
   seqOf(id: string): string | undefined {
-    const [row] = this.#rows("SELECT seq, json, closed FROM messages WHERE id = ?", id);
+    const [row] = this.#rows(`${ROWS} WHERE id = ?`, id);
     return row && `c${row.seq.toString(36)}`;
+  }
+
+  #target(re: string): Target {
+    const ask = this.get(re);
+    if (ask?.kind !== "ask") return { is: "nothing" };
+    const answered = this.#sql.all("SELECT 1 FROM messages WHERE re = ? AND kind = 'answer' LIMIT 1", re).length > 0;
+    return { is: answered ? "answered" : "open", ask };
+  }
+
+  /** The one place that decides whether `from` may answer or take what `re` points at. */
+  #respond(from: string, kind: "answer" | "take", target: Target, re: string): Outcome<never> | undefined {
+    switch (target.is) {
+      case "nothing":
+        return fail(
+          422,
+          "no-such-ask",
+          "No such ask",
+          `\`re\` must be the id of an ask in this room; ${re} is not one.`,
+        );
+      case "answered":
+        return fail(
+          409,
+          "ask-closed",
+          "Ask already closed",
+          "That ask has already been answered. Read it with `?re=<ask id>` to see the answer.",
+        );
+      case "open": {
+        const withdrawing = kind === "answer" && target.ask.from === from;
+        if (withdrawing || isFor(target.ask, from)) return undefined;
+        return fail(
+          403,
+          "not-addressed",
+          "Not addressed to you",
+          `That ask is addressed to ${(target.ask.to ?? []).join(", ")}, not to \`${from}\`.`,
+        );
+      }
+    }
   }
 
   #admit(name: string): string {
@@ -305,10 +321,10 @@ export class Home {
     return undefined;
   }
 
-  #rows(query: string, ...params: SqlValue[]): { seq: number; closed: boolean; message: Message }[] {
+  #rows(query: string, ...params: SqlValue[]): { seq: number; message: Message }[] {
     return z
       .array(Row)
       .parse(this.#sql.all(query, ...params))
-      .map((row) => ({ seq: row.seq, closed: row.closed === 1, message: Message.parse(JSON.parse(row.json)) }));
+      .map((row) => ({ seq: row.seq, message: Message.parse(JSON.parse(row.json)) }));
   }
 }

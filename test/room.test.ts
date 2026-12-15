@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Room, RoomError } from "../src/client.ts";
@@ -7,13 +7,14 @@ import { serve } from "../src/server.ts";
 
 // ROOMS_ORIGIN points the same tests at another home, such as the Worker under `wrangler dev`.
 const remote = process.env["ROOMS_ORIGIN"];
+const dir = mkdtempSync(join(tmpdir(), "rooms-"));
 let server: ReturnType<typeof serve> | undefined;
 let ertem: Room;
 let dana: Room;
 let invite: string;
 
 beforeAll(async () => {
-  server = remote === undefined ? serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 }) : undefined;
+  server = remote === undefined ? serve({ dir, port: 0 }) : undefined;
   const created = await Room.create(remote ?? server?.origin ?? "", "ertem/laptop");
   invite = created.invite;
   ertem = new Room(created.room, created.token);
@@ -130,4 +131,11 @@ test("a host with a key opens rooms only for its holders", async () => {
   expect(await refusal(Room.create(guarded.origin, "sam/laptop"))).toBe(401);
   expect((await Room.create(guarded.origin, "sam/laptop", "host-key")).from).toBe("sam/laptop");
   await guarded.stop();
+});
+
+test.skipIf(remote !== undefined)("asking for a room that was never opened leaves nothing on disk", async () => {
+  const before = readdirSync(dir);
+  const response = await fetch(`${server?.origin}/r/neveropened123`);
+  expect(response.status).toBe(404);
+  expect(readdirSync(dir)).toEqual(before);
 });

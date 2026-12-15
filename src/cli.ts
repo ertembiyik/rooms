@@ -158,13 +158,17 @@ program
   });
 
 const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional() });
+const HOOK_EVENTS = ["session-start", "stop"] as const;
 
 program
   .command("hook <event>")
   .description(
     "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet",
   )
-  .action(async (event) => {
+  .action(async (name) => {
+    const parsed = z.enum(HOOK_EVENTS).safeParse(name);
+    if (!parsed.success) throw new Refused(`Hook event is one of: ${HOOK_EVENTS.join(", ")}.`);
+    const event = parsed.data;
     const connector = Connector.saved(program.opts().room);
     if (!connector) return;
     const input = HookInput.safeParse(JSON.parse((await Bun.stdin.text()) || "{}"));

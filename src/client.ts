@@ -96,6 +96,11 @@ export class Room {
     ).url;
   }
 
+  /** One message by id. */
+  async get(id: string): Promise<Message> {
+    return parse(await fetch(`${this.url}/messages/${id}`, { headers: this.#headers() }), Message);
+  }
+
   /** `from` is a `next` link from an earlier page, or a query such as `?open=true&to=me`. */
   async read(from = "", options: { wait?: number; signal?: AbortSignal } = {}): Promise<Page> {
     const url = from.startsWith("http") ? from : `${this.url}/messages${from}`;

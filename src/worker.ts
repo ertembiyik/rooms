@@ -37,11 +37,12 @@ export class RoomObject {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const [, prefix, id = newRoomId()] = url.pathname.split("/");
+    const opening = request.method === "POST" && url.pathname === "/r";
+    const [, prefix, id = opening ? newRoomId() : ""] = url.pathname.split("/");
     // Only this Worker may say a room is being opened.
     if (prefix !== "r" || !ROOM_ID.test(id) || request.headers.has(OPENING)) return noSuchRoom();
     const room = env.ROOMS.get(env.ROOMS.idFromName(id));
-    if (request.method === "POST" && url.pathname === "/r") {
+    if (opening) {
       const refused = mayOpen(request, env.ROOMS_KEY);
       if (refused) return refused;
       return room.fetch(

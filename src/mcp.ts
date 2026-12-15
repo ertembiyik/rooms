@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { version } from "../package.json";
 import { RoomError } from "./client.ts";
 import type { Connector } from "./connector.ts";
 import { QUOTED, Refused, quote } from "./connector.ts";
@@ -20,7 +21,7 @@ const reply = async (
 /** The same five verbs as the CLI, as tools. */
 export const serveMcp = async (connector: Connector): Promise<void> => {
   const server = new McpServer(
-    { name: "rooms", version: "0.4.0" },
+    { name: "rooms", version },
     {
       // Claude Code shows `notifications/claude/channel` events to the model; other clients ignore them.
       capabilities: { experimental: { "claude/channel": {} } },
