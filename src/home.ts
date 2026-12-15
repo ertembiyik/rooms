@@ -16,7 +16,7 @@ export interface Sql {
 }
 
 export interface Problem {
-  status: 400 | 401 | 403 | 404 | 409 | 422 | 429;
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429;
   type: string;
   title: string;
   detail: string;
@@ -84,6 +84,12 @@ export interface Stored {
   json: string;
 }
 
+export interface StoredFile {
+  name: string;
+  type: string;
+  size: number;
+}
+
 export interface Page {
   messages: Stored[];
   cursor: string;
@@ -114,6 +120,9 @@ export class Home {
     sql.run("CREATE INDEX IF NOT EXISTS labels_value ON labels(key, value)");
     sql.run(
       "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, state TEXT NOT NULL, holder TEXT, until INTEGER, result TEXT) WITHOUT ROWID",
+    );
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID",
     );
     sql.run(
       "CREATE TABLE IF NOT EXISTS needs(task TEXT NOT NULL, needed TEXT NOT NULL, PRIMARY KEY(task, needed)) WITHOUT ROWID",
@@ -408,6 +417,35 @@ export class Home {
     return this.#sql
       .all("SELECT channel, COUNT(*) AS messages FROM messages GROUP BY channel ORDER BY channel")
       .map((row) => ({ channel: String(row.channel), messages: Number(row.messages) }));
+  }
+
+  /** Asked before a member's upload is read at all. It counts against the same limit as posting. */
+  mayStore(from: string): Outcome<true> {
+    return this.#throttle(from) ?? ok(true);
+  }
+
+  addFile(file: StoredFile & { by: string }): string {
+    const id = crypto.randomUUID();
+    this.#sql.run(
+      "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
+      id,
+      file.name,
+      file.type,
+      file.size,
+      file.by,
+      this.#now(),
+    );
+    return id;
+  }
+
+  /** For a file whose bytes never made it into storage. */
+  dropFile(id: string): void {
+    this.#sql.run("DELETE FROM files WHERE id = ?", id);
+  }
+
+  file(id: string): StoredFile | undefined {
+    const [row] = this.#sql.all("SELECT name, type, size FROM files WHERE id = ?", id);
+    return row && { name: String(row.name), type: String(row.type), size: Number(row.size) };
   }
 
   /** A login other than the room's own tokens names its caller here, and the room seats them. */

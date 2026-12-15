@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { KINDS } from "./message.ts";
+import type { Attachment, KINDS } from "./message.ts";
 import { Message, Task } from "./message.ts";
 
 const Problem = z.looseObject({ status: z.number(), title: z.string(), detail: z.string() });
@@ -51,6 +51,8 @@ export interface Send {
   /** Where a new thread goes. A reply is always in its thread's channel. */
   channel?: string;
   labels?: Record<string, string>;
+  /** Links to things outside the list; `upload` makes one for a file. */
+  attachments?: Attachment[];
 }
 
 /** The whole protocol from the caller's side: two reads and one write, plus joining. */
@@ -151,8 +153,8 @@ export class Room {
     return this.#put({ kind: "release", text, re });
   }
 
-  done(re: string, text: string): Promise<Message> {
-    return this.#put({ kind: "done", text, re });
+  done(re: string, text: string, attachments?: Attachment[]): Promise<Message> {
+    return this.#put({ kind: "done", text, re, ...(attachments ? { attachments } : {}) });
   }
 
   fail(re: string, text: string): Promise<Message> {
@@ -186,6 +188,27 @@ export class Room {
 
   async taskById(id: string): Promise<Task> {
     return parse(await fetch(`${this.url}/tasks/${id}`, this.#with()), Task);
+  }
+
+  /** Stores a file in the room and returns what to put in a message's `attachments`. */
+  async upload(bytes: Uint8Array, file: { name: string; type?: string }): Promise<Attachment> {
+    const response = await fetch(
+      `${this.url}/files?name=${encodeURIComponent(file.name)}`,
+      this.#with({ method: "POST", headers: { "content-type": file.type ?? "application/octet-stream" }, body: bytes }),
+    );
+    return parse(response, z.object({ url: z.string(), title: z.string(), type: z.string(), size: z.number() }));
+  }
+
+  /** The bytes of a file this room keeps. Any other URL is refused: the token goes nowhere else. */
+  async download(url: string): Promise<Uint8Array> {
+    // Compared after parsing, so `..` or an odd spelling cannot make another address look like this room's.
+    const parsed = URL.canParse(url) ? new URL(url) : undefined;
+    const id = parsed?.href.startsWith(`${this.url}/files/`) ? parsed.href.slice(`${this.url}/files/`.length) : "";
+    if (!z.uuid().safeParse(id).success)
+      throw new RoomError(400, "Not this room's file", `${url} is not a file kept by this room. Open it another way.`);
+    const response = await fetch(`${this.url}/files/${id}`, this.#with());
+    if (!response.ok) await parse(response, z.never());
+    return new Uint8Array(await response.arrayBuffer());
   }
 
   async channels(): Promise<{ channel: string; messages: number }[]> {

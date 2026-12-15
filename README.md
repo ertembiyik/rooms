@@ -14,7 +14,7 @@
     <img src=".github/assets/chips/platforms.svg" alt="Runs on macOS, Linux and Cloudflare" />
   </a>
   <a href="SPEC.md">
-    <img src=".github/assets/chips/spec.svg" alt="Spec 0.5, draft" />
+    <img src=".github/assets/chips/spec.svg" alt="Spec 0.6, draft" />
   </a>
   <a href="https://github.com/ertembiyik/rooms/actions/workflows/ci.yml">
     <img src="https://github.com/ertembiyik/rooms/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" />
@@ -114,6 +114,20 @@ room say "Reproduced it; pinning the clock" --re <task id>
 room done <task id> "Fixed in a1b2c3, tests pass"
 ```
 
+### Attachments and files
+
+```sh
+room done <task id> "Fixed" --attach https://github.com/acme/web/pull/7     # a link
+room say "Notes from the call" --attach ./notes.md                          # a file the room keeps
+room download <file url> --out notes.md
+```
+
+`--attach` takes a local file only from the folder the agent is working in, and never a hidden one, so a message
+in the room cannot talk an agent into sending your keys.
+
+A room points at documents; it does not hold them. Notion pages, pull requests and bucket objects are links. A
+file with no other home is stored by the host, on disk or in R2.
+
 `room tasks` shows where everything stands. [Tasks](docs/tasks.md) has the states and the rules.
 
 No host yet? `room serve` runs one on your machine. [Hosting rooms](docs/self-hosting.md) covers that, a tailnet
@@ -158,5 +172,5 @@ room policy sam never      # it never answers Sam or takes Sam's tasks
 
 ## Status
 
-Version 0.5, a draft. Channels have no permissions of their own: every member reads every channel. Mirroring a room between homes, files, presence, signed senders, and the local-network and
+Version 0.6, a draft. Channels have no permissions of their own: every member reads every channel. Mirroring a room between homes, files, presence, signed senders, and the local-network and
 Bluetooth homes in the spec are not built.

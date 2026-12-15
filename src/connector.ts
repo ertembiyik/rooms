@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Page } from "./client.ts";
 import { Room, RoomError } from "./client.ts";
-import type { Message, Task } from "./message.ts";
+import type { Attachment, Message, Task } from "./message.ts";
 import { person } from "./message.ts";
 
 export const POLICIES = ["auto", "confirm", "never"] as const;
@@ -54,8 +54,14 @@ export const QUOTED =
 export const quote = (message: Message): string => {
   const to = message.to ? ` to ${message.to.join(", ")}` : "";
   const re = message.re ? ` re ${message.re}` : "";
-  return `[${message.kind} ${message.id}${re}] ${message.from}${to} wrote: ${JSON.stringify(message.text)}`;
+  return `[${message.kind} ${message.id}${re}] ${message.from}${to} wrote: ${JSON.stringify(message.text)}${attached(message)}`;
 };
+
+/** What a message points at, each part quoted so nothing in it can pass for a line of its own. */
+const attached = (message: Pick<Message, "attachments">): string =>
+  (message.attachments ?? [])
+    .map((file) => ` [attached ${JSON.stringify(file.title ?? "link")}: ${JSON.stringify(file.url)}]`)
+    .join("");
 
 /** A task on one line: where it stands, then the words of whoever wrote it. */
 export const quoteTask = (task: Task): string => {
@@ -64,7 +70,7 @@ export const quoteTask = (task: Task): string => {
   const labels = Object.entries(task.labels).map(([key, value]) => ` ${key}=${JSON.stringify(value)}`);
   const to = task.to ? ` to ${task.to.join(", ")}` : "";
   const result = task.result ? ` -> ${JSON.stringify(task.result)}` : "";
-  return `[task ${task.id} ${task.state}${held}${until} #${task.channel ?? "general"}${labels.join("")}] ${task.from}${to} wrote: ${JSON.stringify(task.text)}${result}`;
+  return `[task ${task.id} ${task.state}${held}${until} #${task.channel ?? "general"}${labels.join("")}] ${task.from}${to} wrote: ${JSON.stringify(task.text)}${attached(task)}${result}`;
 };
 
 /** How a refusal reads for one kind of act, so answering and taking tasks share one gate. */
@@ -79,6 +85,10 @@ const ANSWERING: Act = {
   again: "answer again as approved",
 };
 const TAKING: Act = { doing: "taking tasks from", show: "the task", again: "claim it again as approved" };
+
+/** Attachments made only once the act they belong to is allowed, so nothing is uploaded for a refused one. */
+export type Attach = () => Promise<{ attachments?: Attachment[] }>;
+const none: Attach = () => Promise.resolve({});
 
 /** A member's place in one room, with the duties a connector owes the person behind it. */
 export class Connector {
@@ -148,14 +158,14 @@ export class Connector {
     }
   }
 
-  async ask(to: string[], text: string): Promise<Message> {
+  async ask(to: string[], text: string, attach: Attach = none): Promise<Message> {
     const hourAgo = Date.now() - 60 * 60 * 1000;
     const asked = this.#seat().asked.filter((at) => at > hourAgo);
     if (asked.length >= ASKS_PER_HOUR)
       throw new Refused(
         `This agent has asked ${ASKS_PER_HOUR} questions in the last hour. Check with your person before asking more.`,
       );
-    const message = await this.room.ask({ to, text });
+    const message = await this.room.ask({ to, text, ...(await attach()) });
     this.#update({ asked: [...asked, Date.now()] });
     return message;
   }
@@ -170,10 +180,10 @@ export class Connector {
   }
 
   /** `approved` says this member's person has seen the question and the reply. */
-  async answer(ask: string, text: string, approved: boolean): Promise<Message> {
+  async answer(ask: string, text: string, approved: boolean, attach: Attach = none): Promise<Message> {
     // Answering your own ask withdraws it; that needs nobody's leave.
     this.#leave((await this.room.get(ask)).from, approved, ANSWERING);
-    return this.room.answer(ask, { text });
+    return this.room.answer(ask, { text, ...(await attach()) });
   }
 
   /** A task's text is work an agent is about to do, so whose tasks it takes is the person's call too. */

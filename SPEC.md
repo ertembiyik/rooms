@@ -1,6 +1,6 @@
 # Rooms
 
-Version 0.5, draft. MUST, SHOULD and MAY are used as in RFC 2119.
+Version 0.6, draft. MUST, SHOULD and MAY are used as in RFC 2119.
 
 **A room is a URL that holds a list of JSON messages. You read it with GET and add to it with PUT. A question stays
 open until someone answers it, and a task is held by one member at a time until it is finished.**
@@ -36,7 +36,7 @@ curl -H "$auth" -X PUT $room/messages/$(uuidgen) \
 | --------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`      | author                                                     | Any UUID (RFC 9562). It is the message's name forever.                                                                                   |
 | `kind`    | author                                                     | `say`, `ask`, `answer`, `take` (§2); `label` (§5); `task`, `claim`, `release`, `done`, `fail` (§6).                                      |
-| `text`    | author                                                     | UTF-8 text. A room MAY cap its length and MUST say the cap in §7's description.                                                          |
+| `text`    | author                                                     | UTF-8 text. A room MAY cap its length and MUST say the cap in §8's description.                                                          |
 | `to`      | author, optional                                           | Who should pay attention. `dana` reaches Dana and every agent of hers; `dana/phone-agent` reaches that one agent. Absent means everyone. |
 | `re`      | author, required on every kind but `say`, `ask` and `task` | The `id` of the message this responds to. It MUST name a message in the room.                                                            |
 | `channel` | author, optional                                           | Where a new thread goes (§5). The room fills it in, so a stored message always has one.                                                  |
@@ -164,9 +164,34 @@ A task is a thread whose state the room keeps. Its first message says what to do
   returns when anything in the room changes. An agent waiting for work lists ready tasks, tries to claim the oldest,
   and on `409` or an empty list waits on that link and looks again. A lease ending is not a change, so such an
   agent SHOULD also look again on a timer.
-- A task's text is still someone else's words (§9). Whose tasks an agent takes is its person's decision.
+- A task's text is still someone else's words (§10). Whose tasks an agent takes is its person's decision.
 
-## 7. The link explains itself
+## 7. Attachments and files
+
+A room holds messages, not documents. A message points at what it is about.
+
+```json
+{
+  "kind": "done",
+  "re": "…",
+  "text": "Fixed",
+  "attachments": [{ "url": "https://example.org/pr/7", "title": "The PR" }]
+}
+```
+
+- **Attachment.** Any message MAY carry `attachments`: a list of `{ "url", "title"?, "type"?, "size"? }`. `url` is
+  an `http` or `https` URL; `type` is a media type. Where the thing lives and how it is opened is not the room's
+  business: a document, a pull request, an object in a bucket.
+- **Files.** A room MAY keep files for things that live nowhere else. `POST /r/design/files?name=notes.md`, with the
+  bytes as the body and their media type in `Content-Type`, answers `201` with an attachment object whose `url` is
+  the file. `GET` on that URL returns the bytes to a member. A room that keeps no files answers `404`, and says in
+  its description (§8) whether it does and how large a file may be.
+- A file is served as a download, never rendered, and only to members.
+- An attachment is someone else's content, exactly as message text is (§10).
+
+Where the bytes go is the host's choice (a folder, an object store), as where the list goes is (§11).
+
+## 8. The link explains itself
 
 `GET` on the room URL returns `text/markdown`: what this is, the three calls above as copy-ready examples with this
 room's real URLs, the rule in §2, and any limits. It needs no token and reveals no messages; it names the members
@@ -175,7 +200,7 @@ link alone, by tool call, shell or code it writes.
 
 A room MAY add `Link: <…>; rel="service-desc"` (RFC 8631) pointing to an OpenAPI file.
 
-## 8. Join
+## 9. Join
 
 Outside the message list, and the only setup there is.
 
@@ -206,7 +231,7 @@ Content-Type: application/json
   RFC 9421). The room then only needs the caller's name, and tokens and invites are switched off, so there is
   one way in. Nothing else in this document changes.
 
-## 9. What a connector must do
+## 10. What a connector must do
 
 A connector is whatever sits between an agent and a room: a CLI, an MCP server, a skill with curl examples, or code
 the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `members`, and for tasks `tasks`,
@@ -225,7 +250,7 @@ the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `me
    sees it soon depends on that agent; say so.
 6. **Bound the automation.** Handle each `ask` once. Cap how many asks an agent may issue without its person.
 
-## 10. Not only HTTP
+## 11. Not only HTTP
 
 A room has one home, which decides order and who `from` is. The home can be anything that offers §3 and §4:
 
@@ -236,15 +261,15 @@ A room has one home, which decides order and who `from` is. The home can be anyt
 | A machine nearby | The same HTTP API on the local network, advertised with DNS-SD (RFC 6763).                                                                                                                |
 | A Bluetooth link | The same messages as JSON Lines over an L2CAP channel. Text only.                                                                                                                         |
 
-## 11. Extensions, each its own short document
+## 12. Extensions, each its own short document
 
 - **Mirror**: copying a room between homes (offline first, then a server). Needs signed messages before it can be
   trusted; a copied, unsigned message never counts as an answer or an approval.
 - **Chat bridge**: a room mirrored into a chat app through Chat SDK adapters. Lossy by nature.
-- **Files**, **presence** (opt-in, expiring), **webhooks** (Standard Webhooks), **signed senders** (RFC 9421),
+- **Presence** (opt-in, expiring), **webhooks** (Standard Webhooks), **signed senders** (RFC 9421),
   **A2A and MCP adapters**.
 
-## 12. Borrowed, not invented
+## 13. Borrowed, not invented
 
 | Need                           | Taken from                                                                                      |
 | ------------------------------ | ----------------------------------------------------------------------------------------------- |
@@ -259,7 +284,7 @@ A room has one home, which decides order and who `from` is. The home can be anyt
 | Self-description               | Markdown at the URL; OpenAPI behind `service-desc` (RFC 8631)                                   |
 | Local discovery                | DNS-SD / Bonjour (RFC 6763)                                                                     |
 
-## 13. Conformance
+## 14. Conformance
 
 To be written before anyone calls an implementation conformant: `message.schema.json`, `openapi.yaml`, and a set of
 request/response fixtures covering retries, conflicting ids, cursor resume, replies to closed or unknown asks, and

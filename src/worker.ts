@@ -1,5 +1,6 @@
 import type { SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
+import type { Blobs } from "./http.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 // The few parts of the Workers runtime this file touches, so the rest of the code needs no Workers types.
@@ -13,7 +14,20 @@ interface Env {
   /** Secret. When set, only its holders may open rooms on this deployment. */
   ROOMS_KEY?: string;
   ROOMS: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
+  /** An R2 bucket. Without the binding the deployment stores no files. */
+  FILES?: {
+    put(key: string, value: Uint8Array, options: { httpMetadata: { contentType: string } }): Promise<unknown>;
+    get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  };
 }
+
+const r2Blobs = (bucket: NonNullable<Env["FILES"]>): Blobs => ({
+  put: async (key, bytes, type) => void (await bucket.put(key, bytes, { httpMetadata: { contentType: type } })),
+  get: async (key) => {
+    const object = await bucket.get(key);
+    return object ? new Uint8Array(await object.arrayBuffer()) : undefined;
+  },
+});
 
 const OPENING = "x-rooms-opening";
 
@@ -21,10 +35,12 @@ const OPENING = "x-rooms-opening";
 export class RoomObject {
   readonly #sql: ObjectState["storage"]["sql"];
   readonly #state: ObjectState;
+  readonly #blobs: Blobs | undefined;
   #home: Home | undefined;
 
-  constructor(state: ObjectState) {
+  constructor(state: ObjectState, env: Env) {
     this.#state = state;
+    this.#blobs = env.FILES && r2Blobs(env.FILES);
     this.#sql = state.storage.sql;
   }
 
@@ -40,7 +56,7 @@ export class RoomObject {
       transaction: (work) => this.#state.storage.transactionSync(work),
     });
     if (!this.#home.exists && !request.headers.has(OPENING)) return noSuchRoom();
-    return handleRoom(request, this.#home, `${url.origin}/r/${id}`);
+    return handleRoom(request, this.#home, `${url.origin}/r/${id}`, { blobs: this.#blobs });
   }
 }
 

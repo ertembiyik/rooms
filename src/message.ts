@@ -8,6 +8,7 @@ export const isTaskEvent = (kind: string): kind is TaskEvent => TASK_EVENTS.some
 const NEEDS_RE = new Set<string>(["answer", "take", "label", ...TASK_EVENTS]);
 
 export const MAX_TEXT = 16_000;
+export const MAX_FILE = 10 * 1024 * 1024;
 export const GENERAL = "general";
 export const DEFAULT_LEASE_S = 300;
 export const MAX_LEASE_S = 3600;
@@ -26,6 +27,21 @@ const Labels = z
   .record(LabelKey, z.string().min(1).max(64).nullable())
   .refine((labels) => Object.keys(labels).length <= 20, { error: "at most 20 labels" });
 
+/** Something outside the list that a message points at: a document, a pull request, a file the room keeps. */
+const Attachment = z.object({
+  // Checked as it will be stored, so what the room hands back can always be sent again.
+  url: z
+    .url({ protocol: /^https?$/ })
+    .transform((url) => new URL(url))
+    .refine((url) => url.username === "" && url.password === "", { error: "a link must not carry a login" })
+    .transform((url) => url.href)
+    .pipe(z.string().max(2000)),
+  title: z.string().min(1).max(200).optional(),
+  type: z.string().min(1).max(100).optional(),
+  size: z.int().min(0).optional(),
+});
+export type Attachment = z.infer<typeof Attachment>;
+
 const only = (field: "lease" | "needs", kind: string): { error: string; path: string[] } => ({
   error: `\`${field}\` belongs on a \`${kind}\` only`,
   path: [field],
@@ -42,6 +58,7 @@ export const Draft = z
     labels: Labels.optional(),
     lease: z.int().min(1).max(MAX_LEASE_S).optional(),
     needs: z.array(z.uuid()).min(1).max(20).optional(),
+    attachments: z.array(Attachment).min(1).max(10).optional(),
   })
   .transform(({ id: _id, from: _from, at: _at, ...draft }) => draft)
   .refine((draft) => !NEEDS_RE.has(draft.kind) || draft.re !== undefined, {
@@ -87,6 +104,16 @@ export const Message = z.looseObject({
   labels: lenient(z.record(z.string(), z.string().nullable())).optional(),
   lease: lenient(z.number()).optional(),
   needs: lenient(z.array(z.string())).optional(),
+  attachments: lenient(
+    z.array(
+      z.object({
+        url: z.string(),
+        title: z.string().optional(),
+        type: z.string().optional(),
+        size: z.number().optional(),
+      }),
+    ),
+  ).optional(),
 });
 export type Message = z.infer<typeof Message>;
 

@@ -55,9 +55,21 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
       inputSchema: {
         text: z.string(),
         to: z.array(z.string()).optional().describe("Names it is for; everyone can still read it."),
+        re: z.string().optional().describe("Id of the message this replies to, such as a task you hold."),
+        attachments: z.array(z.string()).optional().describe("Links to things this message points at."),
       },
     },
-    ({ text, to }) => reply(async () => quote(await connector.room.say({ text, ...(to ? { to } : {}) }))),
+    ({ text, to, re, attachments }) =>
+      reply(async () =>
+        quote(
+          await connector.room.say({
+            text,
+            ...(to ? { to } : {}),
+            ...(re ? { re } : {}),
+            ...(attachments ? { attachments: attachments.map((url) => ({ url })) } : {}),
+          }),
+        ),
+      ),
   );
 
   server.registerTool(
