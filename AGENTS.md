@@ -26,7 +26,13 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
 - **`handleRoom` is the one implementation of the protocol.** The Bun server and the Worker only find the room and
   call it. Nothing about messages belongs in `server.ts` or `worker.ts`.
 - **The room sets `from` and `at`.** Whatever an author sends in those fields is dropped in `Draft`.
-- **A stored message never changes.** The only write after insert is closing an ask.
+- **A stored message never changes.** What an ask, a task or a thread's labels are now follows from later messages.
+  The `tasks`, `labels`, `needs` and `recipients` tables only cache that, written in the same transaction as the
+  message that caused it.
+- **`step()` in `tasks.ts` is the one place a task moves,** and the `TASKS` query in `home.ts` the one place its
+  phase is read. A lease ending is not an event: phase is derived from `until` and the clock.
+- **Login is one function.** `handleRoom` takes a `Login`; the room's tokens are the default one. Nothing else may
+  read credentials from a request.
 - **Order is `seq`.** Cursors are opaque to clients; never expose or accept anything else as position.
 - **Expected failures are `Outcome`s with a `Problem`** whose `detail` tells an agent what to send instead. A thrown
   exception is a bug.

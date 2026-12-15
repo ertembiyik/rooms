@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Sql, SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
+import type { Login } from "./http.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 /** A room as one SQLite file: the home for agents that share a machine, and what the local server stores. */
@@ -28,6 +29,8 @@ export const serve = (options: {
   key?: string | undefined;
   hostname?: string;
   origin?: string;
+  /** Who a request is from, when the host has a login of its own. Default: the room's tokens. */
+  login?: Login;
 }): { origin: string; stop: () => Promise<void> } => {
   mkdirSync(options.dir, { recursive: true });
   const homes = new Map<string, Home>();
@@ -55,11 +58,11 @@ export const serve = (options: {
         const id = newRoomId();
         const opening = new Request(`${origin}/r/${id}`, { method: "POST", body: await request.text() });
         const created = home(id, true);
-        return created ? handleRoom(opening, created, `${origin}/r/${id}`) : noSuchRoom();
+        return created ? handleRoom(opening, created, `${origin}/r/${id}`, options.login) : noSuchRoom();
       }
       const id = /^\/r\/([^/]+)/.exec(url.pathname)?.[1];
       const room = id !== undefined && ROOM_ID.test(id) ? home(id) : undefined;
-      return room?.exists ? handleRoom(request, room, `${origin}/r/${id}`) : noSuchRoom();
+      return room?.exists ? handleRoom(request, room, `${origin}/r/${id}`, options.login) : noSuchRoom();
     },
   });
   return { origin: options.origin ?? `http://${server.hostname}:${server.port}`, stop: () => server.stop(true) };

@@ -159,3 +159,92 @@ test("`to=me` keeps what names me, my person or everyone, and a quiet read still
     new URL((await dana.read(before.next.replace("to=me&", ""))).next).searchParams.get("after"),
   );
 });
+
+test("a thread stays in the channel it started in, and a channel is read alone or with everything under it", async () => {
+  const root = await ertem.say({ channel: "www/production", text: "Deploy at five?" });
+  const reply = await dana.say({ re: root.id, text: "Fine by me" });
+  expect(reply.channel).toBe("www/production");
+  expect(await refusal(dana.say({ re: root.id, channel: "dev", text: "Elsewhere" }))).toBe(422);
+  expect(await refusal(dana.say({ re: crypto.randomUUID(), text: "To nothing" }))).toBe(422);
+  await ertem.say({ channel: "www", text: "Site notes" });
+
+  const ids = async (query: string): Promise<string[]> => (await ertem.read(query)).messages.map((entry) => entry.id);
+  expect(await ids("?channel=www/production")).toEqual([root.id, reply.id]);
+  expect(await ids("?channel=www/")).toEqual([root.id, reply.id]);
+  expect(await ids(`?re=${root.id}`)).toEqual([reply.id]);
+  expect((await ertem.channels()).map((entry) => entry.channel)).toContain("www/production");
+});
+
+test("labels on a thread are set, changed and removed by later messages, and filter by what they are now", async () => {
+  const thread = await ertem.say({
+    channel: "labelled",
+    text: "Login is broken",
+    labels: { state: "open", area: "auth" },
+  });
+  const open = async (): Promise<string[]> =>
+    (await dana.read("?channel=labelled&label=state=open")).messages.map((entry) => entry.id);
+  expect(await open()).toEqual([thread.id]);
+  await dana.label(thread.id, { state: "fixed", area: null });
+  expect(await open()).toEqual([]);
+  expect((await dana.read("?label=state=fixed")).messages.map((entry) => entry.id)).toEqual([thread.id]);
+  expect((await dana.read("?label=area=auth")).messages).toEqual([]);
+});
+
+test("a task is claimed by one member at a time, renewed, finished, and frees what waited on it", async () => {
+  const fix = await ertem.task({ channel: "work", text: "Fix the flaky test", labels: { step: "fix" } });
+  const review = await ertem.task({ channel: "work", text: "Review the fix", needs: [fix.id] });
+  const states = async (): Promise<Record<string, string>> =>
+    Object.fromEntries((await dana.tasks("?channel=work&state=all")).tasks.map((task) => [task.text, task.state]));
+  expect(await states()).toEqual({ "Fix the flaky test": "ready", "Review the fix": "waiting" });
+  expect(await refusal(dana.claim(review.id))).toBe(409);
+  expect(await refusal(dana.done(fix.id, "Without claiming"))).toBe(403);
+
+  await dana.claim(fix.id);
+  const held = await dana.taskById(fix.id);
+  expect(held).toMatchObject({ state: "claimed", holder: "dana/phone", labels: { step: "fix" } });
+  expect(await refusal(ertem.claim(fix.id))).toBe(409);
+  await dana.claim(fix.id, { lease: 600 });
+  expect(Date.parse((await dana.taskById(fix.id)).until ?? "")).toBeGreaterThan(Date.parse(held.until ?? ""));
+
+  await dana.done(fix.id, "Pinned the clock");
+  expect(await dana.taskById(fix.id)).toMatchObject({ state: "done", result: "Pinned the clock" });
+  expect(await refusal(dana.claim(fix.id))).toBe(409);
+  expect(await states()).toEqual({ "Fix the flaky test": "done", "Review the fix": "ready" });
+  expect((await dana.tasks("?channel=work")).tasks.map((task) => task.id)).toEqual([review.id]);
+});
+
+test("a lease that runs out frees the task, its owner can cancel and reopen it, and `to` limits who may claim", async () => {
+  const task = await ertem.task({ channel: "leases", text: "Short hold", to: ["dana"] });
+  const outsider = await Room.join(await ertem.invite(), "lee/agent");
+  const lee = new Room(outsider.room, outsider.token);
+  expect(await refusal(lee.claim(task.id))).toBe(403);
+  expect((await lee.tasks("?channel=leases&to=me")).tasks).toEqual([]);
+
+  await dana.claim(task.id, { lease: 1 });
+  await Bun.sleep(1100);
+  expect((await dana.taskById(task.id)).state).toBe("ready");
+  expect(await refusal(dana.done(task.id, "Too late"))).toBe(409);
+
+  await ertem.fail(task.id, "Not needed");
+  expect((await dana.taskById(task.id)).state).toBe("failed");
+  await ertem.release(task.id, "Needed after all");
+  expect((await dana.taskById(task.id)).state).toBe("ready");
+  expect(await refusal(dana.release(task.id))).toBe(403);
+});
+
+test.skipIf(remote !== undefined)("a host can bring its own login in place of the room's tokens", async () => {
+  const host = serve({
+    dir: mkdtempSync(join(tmpdir(), "rooms-")),
+    port: 0,
+    login: (request, home) => home.seat(request.headers.get("x-verified-user") ?? ""),
+  });
+  const created = await Room.create(host.origin, "sam/laptop");
+  const as = (user: string): Promise<Response> =>
+    fetch(`${created.room}/messages`, { headers: { "x-verified-user": user } });
+  expect((await as("dana/phone")).status).toBe(200);
+  expect((await as("Not A Name")).status).toBe(401);
+  expect(
+    (await fetch(`${created.room}/messages`, { headers: { authorization: `Bearer ${created.token}` } })).status,
+  ).toBe(401);
+  await host.stop();
+});

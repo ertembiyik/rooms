@@ -1,11 +1,34 @@
 import { z } from "zod";
 
-export const KINDS = ["say", "ask", "answer", "take"] as const;
-export const MAX_TEXT = 16_000;
+export const KINDS = ["say", "ask", "answer", "take", "task", "claim", "release", "done", "fail", "label"] as const;
+/** What moves a task. Each carries `re`: the task's id. */
+export const TASK_EVENTS = ["claim", "release", "done", "fail"] as const;
+export type TaskEvent = (typeof TASK_EVENTS)[number];
+export const isTaskEvent = (kind: string): kind is TaskEvent => TASK_EVENTS.some((event) => event === kind);
+const NEEDS_RE = new Set<string>(["answer", "take", "label", ...TASK_EVENTS]);
 
-const NAME_PART = "[a-z0-9][a-z0-9-]{0,31}";
-export const Name = z.string().regex(new RegExp(`^${NAME_PART}(/${NAME_PART})?$`), {
+export const MAX_TEXT = 16_000;
+export const GENERAL = "general";
+export const DEFAULT_LEASE_S = 300;
+export const MAX_LEASE_S = 3600;
+
+const PART = "[a-z0-9][a-z0-9-]{0,31}";
+export const Name = z.string().regex(new RegExp(`^${PART}(/${PART})?$`), {
   error: "a name is `person` or `person/agent`: lowercase letters, digits and hyphens",
+});
+export const Channel = z.string().regex(new RegExp(`^${PART}(/${PART}){0,3}$`), {
+  error: "a channel is a path such as `dev` or `www/production`: lowercase letters, digits and hyphens",
+});
+const LabelKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, {
+  error: "a label key is lowercase letters, digits and hyphens, starting with a letter",
+});
+const Labels = z
+  .record(LabelKey, z.string().min(1).max(64).nullable())
+  .refine((labels) => Object.keys(labels).length <= 20, { error: "at most 20 labels" });
+
+const only = (field: "lease" | "needs", kind: string): { error: string; path: string[] } => ({
+  error: `\`${field}\` belongs on a \`${kind}\` only`,
+  path: [field],
 });
 
 /** What an author sends. `from` and `at` are the room's to set, so they are dropped here. */
@@ -15,11 +38,29 @@ export const Draft = z
     text: z.string().min(1).max(MAX_TEXT),
     to: z.array(Name).min(1).max(50).optional(),
     re: z.uuid().optional(),
+    channel: Channel.optional(),
+    labels: Labels.optional(),
+    lease: z.int().min(1).max(MAX_LEASE_S).optional(),
+    needs: z.array(z.uuid()).min(1).max(20).optional(),
   })
   .transform(({ id: _id, from: _from, at: _at, ...draft }) => draft)
-  .refine((draft) => draft.kind === "say" || draft.kind === "ask" || draft.re !== undefined, {
-    error: "`answer` and `take` need `re`: the id of the ask they respond to",
+  .refine((draft) => !NEEDS_RE.has(draft.kind) || draft.re !== undefined, {
+    error: "this kind needs `re`: the id of the message it responds to",
     path: ["re"],
+  })
+  .refine((draft) => draft.kind !== "task" || draft.re === undefined, {
+    error: "a `task` starts a thread, so it carries no `re`",
+    path: ["re"],
+  })
+  .refine((draft) => draft.lease === undefined || draft.kind === "claim", only("lease", "claim"))
+  .refine((draft) => draft.needs === undefined || draft.kind === "task", only("needs", "task"))
+  .refine((draft) => draft.kind !== "label" || draft.labels !== undefined, {
+    error: '`label` needs `labels`, such as {"state":"review"}; null removes a key',
+    path: ["labels"],
+  })
+  .refine((draft) => draft.kind === "label" || Object.values(draft.labels ?? {}).every((value) => value !== null), {
+    error: "only a `label` message removes a key with null",
+    path: ["labels"],
   });
 export type Draft = z.infer<typeof Draft>;
 
@@ -31,8 +72,25 @@ export const Message = z.looseObject({
   text: z.string(),
   to: z.array(Name).optional(),
   re: z.uuid().optional(),
+  channel: Channel.optional(),
+  labels: Labels.optional(),
+  lease: z.number().optional(),
+  needs: z.array(z.uuid()).optional(),
 });
 export type Message = z.infer<typeof Message>;
+
+export const PHASES = ["waiting", "ready", "claimed", "done", "failed"] as const;
+export type Phase = (typeof PHASES)[number];
+
+/** A task as the room sees it now: its first message, plus the state the later ones left it in. */
+export const Task = Message.extend({
+  state: z.enum(PHASES),
+  holder: z.string().optional(),
+  until: z.iso.datetime().optional(),
+  result: z.string().optional(),
+  labels: z.record(z.string(), z.string()).default({}),
+});
+export type Task = z.infer<typeof Task>;
 
 export const person = (name: string): string => name.split("/", 1)[0] ?? name;
 

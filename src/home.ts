@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { Draft, Message, Name, isFor, person, stable } from "./message.ts";
+import { Draft, GENERAL, Message, Name, PHASES, Task, isFor, isTaskEvent, person, stable } from "./message.ts";
+import type { Held } from "./tasks.ts";
+import { step } from "./tasks.ts";
 
 export type SqlValue = string | number | null;
 export type SqlRow = Record<string, SqlValue>;
@@ -33,6 +35,16 @@ const ROWS = "SELECT seq, id, json FROM messages";
 // `dana/phone` is reached by an entry naming her, naming Dana, or by a message for everyone (`*`).
 const FOR = "EXISTS (SELECT 1 FROM recipients WHERE recipients.seq = messages.seq AND name IN (?, ?, ?))";
 const NEXT_FOR = "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?)";
+const LABELLED = "EXISTS (SELECT 1 FROM labels WHERE labels.id = messages.id AND key = ? AND value = ?)";
+// A task's phase, in the one place that reads it: finished, else blocked by a need, else held, else free.
+const TASKS = `SELECT messages.seq AS seq, messages.json AS json, tasks.holder AS holder, tasks.until AS until,
+  tasks.result AS result,
+  (SELECT json_group_object(key, value) FROM labels WHERE labels.id = tasks.id) AS labels,
+  CASE WHEN tasks.state != 'open' THEN tasks.state
+    WHEN EXISTS (SELECT 1 FROM needs JOIN tasks need ON need.id = needs.needed
+      WHERE needs.task = tasks.id AND need.state != 'done') THEN 'waiting'
+    WHEN tasks.until > ? THEN 'claimed' ELSE 'ready' END AS phase
+  FROM tasks JOIN messages ON messages.id = tasks.id`;
 const UNANSWERED = "NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.re = messages.id AND reply.kind = 'answer')";
 
 /** What `re` on an answer or a take points at. An ask is answered exactly when the list holds an answer to it. */
@@ -50,7 +62,18 @@ export interface ReadQuery {
   re?: string | undefined;
   /** Only messages addressed to this member or to everyone. */
   to?: string | undefined;
+  /** `dev` is that channel; `dev/` is everything under it. */
+  channel?: string | undefined;
+  /** Only threads whose first message carries every one of these now. */
+  labels?: [key: string, value: string][] | undefined;
 }
+
+export interface TaskQuery extends Pick<ReadQuery, "after" | "to" | "channel" | "labels"> {
+  /** One phase, or `all`. Left out: every task that is not done or failed. */
+  state?: string | undefined;
+}
+
+type Cursor = { ok: true; value: number } | { ok: false; problem: Problem };
 
 /** A message as the room stored it. `json` is served as it is: only `post` writes it, and it validates first. */
 export interface Stored {
@@ -75,7 +98,23 @@ export class Home {
     this.#sql = sql;
     this.#now = now;
     sql.run(
-      "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT)",
+      `CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT, channel TEXT NOT NULL DEFAULT '${GENERAL}')`,
+    );
+    // Rooms stored before channels existed get the column, and every old message lands in the default channel.
+    const [table] = sql.all("SELECT sql FROM sqlite_master WHERE name = 'messages'");
+    if (!String(table?.sql).includes("channel"))
+      sql.run(`ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT '${GENERAL}'`);
+    sql.run("CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, seq)");
+    // What the later messages of a thread left behind, kept so a filter never replays them.
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS labels(id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(id, key)) WITHOUT ROWID",
+    );
+    sql.run("CREATE INDEX IF NOT EXISTS labels_value ON labels(key, value)");
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, state TEXT NOT NULL, holder TEXT, until INTEGER, result TEXT) WITHOUT ROWID",
+    );
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS needs(task TEXT NOT NULL, needed TEXT NOT NULL, PRIMARY KEY(task, needed)) WITHOUT ROWID",
     );
     sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
     sql.run("CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, seq)");
@@ -218,7 +257,9 @@ export class Home {
     const stored = this.get(id);
     if (stored) {
       const { id: _id, from: author, at: _at, ...content } = stored;
-      if (author === from && stable(content) === stable(draft.data)) return ok({ created: false, message: stored });
+      // The room filled in the channel when the author left it out.
+      const sent = { ...draft.data, channel: draft.data.channel ?? stored.channel };
+      if (author === from && stable(content) === stable(sent)) return ok({ created: false, message: stored });
       return fail(
         409,
         "id-in-use",
@@ -230,21 +271,85 @@ export class Home {
     const limited = this.#throttle(from);
     if (limited) return limited;
 
-    const { kind, re } = draft.data;
-    if (re !== undefined && (kind === "answer" || kind === "take")) {
-      const refused = this.#respond(from, kind, this.#target(re), re);
+    const { kind, re, labels, needs } = draft.data;
+    const now = this.#now();
+    const parent = re === undefined ? undefined : this.get(re);
+    if (re !== undefined && !parent)
+      return fail(
+        422,
+        "no-such-message",
+        "No such message",
+        `\`re\` must be the id of a message in this room; ${re} is not one.`,
+      );
+    // A reply lives where its thread does.
+    const channel = parent?.channel ?? (parent ? GENERAL : (draft.data.channel ?? GENERAL));
+    if (draft.data.channel !== undefined && draft.data.channel !== channel)
+      return fail(
+        422,
+        "wrong-channel",
+        "Wrong channel",
+        `That thread is in \`${channel}\`. Leave \`channel\` out of a reply.`,
+      );
+
+    if (parent && (kind === "answer" || kind === "take")) {
+      const refused = this.#respond(from, kind, this.#target(parent), parent.id);
       if (refused) return refused;
     }
+    let held: Held | undefined =
+      kind === "task" ? { state: "open", holder: null, until: null, result: null } : undefined;
+    if (parent && isTaskEvent(kind)) {
+      const [row] = this.#sql.all(`${TASKS} WHERE tasks.id = ?`, now, parent.id);
+      if (!row)
+        return fail(422, "no-such-task", "No such task", `\`re\` must be the id of a task; ${parent.id} is not one.`);
+      const moved = step(
+        {
+          owner: parent.from,
+          to: parent.to,
+          phase: z.enum(PHASES).parse(row.phase),
+          holder: row.holder === null ? null : String(row.holder),
+          until: row.until === null ? null : Number(row.until),
+        },
+        { kind, from, text: draft.data.text, lease: draft.data.lease },
+        now,
+      );
+      if (!moved.ok) return fail(...moved.refusal);
+      held = moved.next;
+    }
+    for (const needed of needs ?? [])
+      if (!this.task(needed))
+        return fail(
+          422,
+          "no-such-task",
+          "No such task",
+          `\`needs\` lists ids of tasks in this room; ${needed} is not one.`,
+        );
 
-    const message: Message = { ...draft.data, id, from, at: new Date(this.#now()).toISOString() };
+    const message: Message = { ...draft.data, channel, id, from, at: new Date(now).toISOString() };
     const [row] = this.#sql.all(
-      "INSERT INTO messages(id, json, kind, re) VALUES (?, ?, ?, ?) RETURNING seq",
+      "INSERT INTO messages(id, json, kind, re, channel) VALUES (?, ?, ?, ?, ?) RETURNING seq",
       id,
       JSON.stringify(message),
       kind,
       re ?? null,
+      channel,
     );
     this.#address(Number(row?.seq), draft.data.to);
+    const labelled = kind === "label" && parent ? parent.id : id;
+    for (const [key, value] of Object.entries(labels ?? {})) {
+      if (value === null) this.#sql.run("DELETE FROM labels WHERE id = ? AND key = ?", labelled, key);
+      else this.#sql.run("INSERT OR REPLACE INTO labels(id, key, value) VALUES (?, ?, ?)", labelled, key, value);
+    }
+    if (held)
+      this.#sql.run(
+        "INSERT OR REPLACE INTO tasks(id, state, holder, until, result) VALUES (?, ?, ?, ?, ?)",
+        parent?.id ?? id,
+        held.state,
+        held.holder,
+        held.until,
+        held.result,
+      );
+    for (const needed of needs ?? [])
+      this.#sql.run("INSERT OR IGNORE INTO needs(task, needed) VALUES (?, ?)", id, needed);
     return ok({ created: true, message });
   }
 
@@ -252,19 +357,102 @@ export class Home {
     return this.#sql.transaction(() => this.#read(query));
   }
 
-  #read(query: ReadQuery): Outcome<Page> {
-    let after = 0;
-    if (query.after !== undefined) {
-      after = Number.parseInt(query.after.replace(/^c/, ""), 36);
-      if (!/^c[0-9a-z]+$/.test(query.after) || !Number.isSafeInteger(after)) {
-        return fail(
-          400,
-          "bad-cursor",
-          "Invalid cursor",
-          'Use the `rel="next"` link from the previous response unchanged, or omit `after` to start from the beginning.',
-        );
+  /** Tasks as they stand now, oldest first: the order a queue works them in. */
+  tasks(query: TaskQuery = {}): Outcome<{ tasks: Task[]; cursor: string; top: string }> {
+    return this.#sql.transaction(() => {
+      const start = this.#after(query.after);
+      if (!start.ok) return start;
+      const state = query.state ?? "open";
+      const wanted: readonly string[] = PHASES;
+      if (state !== "open" && state !== "all" && !wanted.includes(state))
+        return fail(400, "bad-state", "Invalid state", `\`state\` is one of ${PHASES.join(", ")}, or all.`);
+      const where = ["messages.seq > ?"];
+      const params: SqlValue[] = [this.#now(), start.value];
+      this.#narrow(query, where, params);
+      if (query.to !== undefined) {
+        where.push(FOR);
+        params.push("*", query.to, person(query.to));
       }
+      const phases =
+        state === "all" ? "" : state === "open" ? "WHERE phase NOT IN ('done', 'failed')" : "WHERE phase = ?";
+      const rows = this.#sql.all(
+        `SELECT * FROM (${TASKS} WHERE ${where.join(" AND ")}) ${phases} ORDER BY seq LIMIT ?`,
+        ...params,
+        ...(phases.endsWith("?") ? [state] : []),
+        PAGE,
+      );
+      const reached = rows.length === PAGE ? Number(rows.at(-1)?.seq) : this.#top();
+      return ok({
+        tasks: rows.map((row) => this.#view(row)),
+        cursor: `c${Math.max(start.value, reached).toString(36)}`,
+        top: `c${this.#top().toString(36)}`,
+      });
+    });
+  }
+
+  task(id: string): Task | undefined {
+    const [row] = this.#sql.all(`${TASKS} WHERE tasks.id = ?`, this.#now(), id);
+    return row && this.#view(row);
+  }
+
+  channels(): { channel: string; messages: number }[] {
+    return this.#sql
+      .all("SELECT channel, COUNT(*) AS messages FROM messages GROUP BY channel ORDER BY channel")
+      .map((row) => ({ channel: String(row.channel), messages: Number(row.messages) }));
+  }
+
+  /** A login other than the room's own tokens names its caller here, and the room seats them. */
+  seat(name: string): string | undefined {
+    const parsed = Name.safeParse(name);
+    if (!parsed.success) return undefined;
+    if (this.#sql.all("SELECT 1 FROM members WHERE name = ?", parsed.data).length === 0) this.#admit(parsed.data);
+    return parsed.data;
+  }
+
+  #view(row: SqlRow): Task {
+    const phase = String(row.phase);
+    const labels: unknown = JSON.parse(String(row.labels ?? "{}"));
+    return Task.parse({
+      ...Message.parse(JSON.parse(String(row.json))),
+      state: phase,
+      labels,
+      ...(row.holder !== null && phase !== "ready" && phase !== "waiting" ? { holder: row.holder } : {}),
+      ...(phase === "claimed" ? { until: new Date(Number(row.until)).toISOString() } : {}),
+      ...(row.result === null ? {} : { result: row.result }),
+    });
+  }
+
+  #after(cursor: string | undefined): Cursor {
+    if (cursor === undefined) return { ok: true, value: 0 };
+    const value = Number.parseInt(cursor.replace(/^c/, ""), 36);
+    if (/^c[0-9a-z]+$/.test(cursor) && Number.isSafeInteger(value)) return { ok: true, value };
+    return fail(
+      400,
+      "bad-cursor",
+      "Invalid cursor",
+      'Use the `rel="next"` link from the previous response unchanged, or omit `after` to start from the beginning.',
+    );
+  }
+
+  #narrow(query: Pick<ReadQuery, "channel" | "labels">, where: string[], params: SqlValue[]): void {
+    if (query.channel?.endsWith("/")) {
+      // `/` is followed by `0`, so this is every channel that starts with the prefix.
+      where.push("channel >= ? AND channel < ?");
+      params.push(query.channel, `${query.channel.slice(0, -1)}0`);
+    } else if (query.channel !== undefined) {
+      where.push("channel = ?");
+      params.push(query.channel);
     }
+    for (const [key, value] of query.labels ?? []) {
+      where.push(LABELLED);
+      params.push(key, value);
+    }
+  }
+
+  #read(query: ReadQuery): Outcome<Page> {
+    const start = this.#after(query.after);
+    if (!start.ok) return start;
+    let after = start.value;
     const where = ["seq > ?"];
     const params: SqlValue[] = [after];
     if (query.open) where.push(`kind = 'ask' AND ${UNANSWERED}`);
@@ -272,6 +460,7 @@ export class Home {
       where.push("re = ?");
       params.push(query.re);
     }
+    this.#narrow(query, where, params);
     if (query.to !== undefined) {
       const names = ["*", query.to, person(query.to)];
       if (where.length > 1) {
@@ -311,10 +500,10 @@ export class Home {
     return typeof seq === "number" ? `c${seq.toString(36)}` : undefined;
   }
 
-  #target(re: string): Target {
-    const ask = this.get(re);
-    if (ask?.kind !== "ask") return { is: "nothing" };
-    const answered = this.#sql.all("SELECT 1 FROM messages WHERE re = ? AND kind = 'answer' LIMIT 1", re).length > 0;
+  #target(ask: Message): Target {
+    if (ask.kind !== "ask") return { is: "nothing" };
+    const answered =
+      this.#sql.all("SELECT 1 FROM messages WHERE re = ? AND kind = 'answer' LIMIT 1", ask.id).length > 0;
     return { is: answered ? "answered" : "open", ask };
   }
 

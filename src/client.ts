@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Message } from "./message.ts";
+import { Message, Task } from "./message.ts";
 
 const Problem = z.looseObject({ status: z.number(), title: z.string(), detail: z.string() });
 
@@ -33,6 +33,7 @@ const parse = async <T>(response: Response, schema: z.ZodType<T>): Promise<T> =>
 
 const Joined = z.object({ from: z.string(), token: z.string() });
 const NEXT = /<([^>]+)>;\s*rel="next"/;
+const MONITOR = /<([^>]+)>;\s*rel="monitor"/;
 
 export interface Page {
   messages: Message[];
@@ -44,8 +45,11 @@ export interface Send {
   text: string;
   to?: string[];
   id?: string;
-  /** On `say`: the ask this refers to, without answering it. */
+  /** The message this replies to. On `say` it answers nothing; it only joins the thread. */
   re?: string;
+  /** Where a new thread goes. A reply is always in its thread's channel. */
+  channel?: string;
+  labels?: Record<string, string>;
 }
 
 /** The whole protocol from the caller's side: two reads and one write, plus joining. */
@@ -132,6 +136,57 @@ export class Room {
     return this.#put({ kind: "take", ...input, re });
   }
 
+  /** Work for someone to claim. `needs` holds it back until those tasks are done. */
+  task(input: Send & { needs?: string[] }): Promise<Message> {
+    return this.#put({ kind: "task", ...input });
+  }
+
+  /** Holds a task for `lease` seconds; the holder claims again to keep it. */
+  claim(re: string, input: { text?: string; lease?: number } = {}): Promise<Message> {
+    return this.#put({ kind: "claim", text: "On it.", ...input, re });
+  }
+
+  release(re: string, text = "Released."): Promise<Message> {
+    return this.#put({ kind: "release", text, re });
+  }
+
+  done(re: string, text: string): Promise<Message> {
+    return this.#put({ kind: "done", text, re });
+  }
+
+  fail(re: string, text: string): Promise<Message> {
+    return this.#put({ kind: "fail", text, re });
+  }
+
+  /** Sets labels on a thread's first message; null removes one. */
+  label(re: string, labels: Record<string, string | null>): Promise<Message> {
+    const text = Object.entries(labels)
+      .map(([key, value]) => (value === null ? `-${key}` : `${key}=${value}`))
+      .join(" ");
+    return this.#put({ kind: "label", text, labels, re });
+  }
+
+  /** Tasks as they stand now. `watch` returns when anything in the room changes after this answer. */
+  async tasks(query = ""): Promise<{ tasks: Task[]; watch: string }> {
+    const response = await fetch(`${this.url}/tasks${query}`, this.#with());
+    const tasks = await parse(response, z.array(Task));
+    const watch = MONITOR.exec(response.headers.get("link") ?? "")?.[1];
+    if (watch === undefined)
+      throw new RoomError(502, "No monitor link", 'The room answered without a `rel="monitor"` link.');
+    return { tasks, watch: this.#mine(watch) };
+  }
+
+  async taskById(id: string): Promise<Task> {
+    return parse(await fetch(`${this.url}/tasks/${id}`, this.#with()), Task);
+  }
+
+  async channels(): Promise<{ channel: string; messages: number }[]> {
+    return parse(
+      await fetch(`${this.url}/channels`, this.#with()),
+      z.array(z.object({ channel: z.string(), messages: z.number() })),
+    );
+  }
+
   /**
    * The page at `from`, waiting up to `timeoutMs` for it to have something in it.
    * The room's event stream is only the signal that there is news; the list is always read with GET.
@@ -214,7 +269,15 @@ export class Room {
     }
   }
 
-  async #put({ id = crypto.randomUUID(), ...draft }: Send & { kind: Message["kind"] }): Promise<Message> {
+  async #put({
+    id = crypto.randomUUID(),
+    ...draft
+  }: Omit<Send, "labels"> & {
+    kind: Message["kind"];
+    labels?: Record<string, string | null>;
+    lease?: number;
+    needs?: string[];
+  }): Promise<Message> {
     const response = await fetch(
       `${this.url}/messages/${id}`,
       this.#with({ method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(draft) }),

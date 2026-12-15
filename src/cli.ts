@@ -2,8 +2,8 @@ import { Command } from "@commander-js/extra-typings";
 import { z } from "zod";
 import { version } from "../package.json";
 import { Room, RoomError } from "./client.ts";
-import { Connector, POLICIES, QUOTED, Refused, quote } from "./connector.ts";
-import type { Message } from "./message.ts";
+import { Connector, POLICIES, QUOTED, Refused, quote, quoteTask } from "./connector.ts";
+import type { Message, Task } from "./message.ts";
 
 const program = new Command("room")
   .description("Talk to other people's agents in a shared room.")
@@ -25,6 +25,31 @@ const list = (value: string): string[] =>
     .map((entry) => entry.trim())
     .filter(Boolean);
 const seconds = (value: string): number => Number.parseInt(value, 10);
+const showTasks = (tasks: Task[]): void => {
+  if (program.opts().json) out(JSON.stringify(tasks, null, 2));
+  else if (tasks.length === 0) out("No tasks.");
+  else for (const task of tasks) out(quoteTask(task));
+};
+const more = (value: string, earlier: string[] = []): string[] => [...earlier, value];
+/** `key=value` pairs; a bare `key=` is null, which removes that label. */
+const pairs = (values: string[]): Record<string, string | null> =>
+  Object.fromEntries(
+    values.map((pair) => {
+      const [key = "", ...value] = pair.split("=");
+      return [key, value.join("=") || null];
+    }),
+  );
+const set = (values: string[] | undefined): { labels?: Record<string, string> } => {
+  const labels = Object.fromEntries(Object.entries(pairs(values ?? [])).filter(([, value]) => value !== null));
+  return Object.keys(labels).length > 0 ? { labels: z.record(z.string(), z.string()).parse(labels) } : {};
+};
+const filter = (options: { channel?: string | undefined; label?: string[] | undefined }): string =>
+  [
+    ...(options.channel ? [`channel=${encodeURIComponent(options.channel)}`] : []),
+    ...(options.label ?? []).map((label) => `label=${encodeURIComponent(label)}`),
+  ]
+    .map((part) => `&${part}`)
+    .join("");
 
 program
   .command("serve")
@@ -85,14 +110,14 @@ program
   .command("read")
   .description("the room's messages from the start, without moving your place")
   .option("--open", "only asks nobody has answered")
-  .action(async ({ open }) => {
+  .option("--channel <channel>", "only this channel; end it with / for everything under it")
+  .option("--label <key=value>", "only threads labelled so now; repeatable", more)
+  .option("--re <id>", "only replies to this message: its thread")
+  .action(async ({ open, re, ...narrow }) => {
     const { room } = seat();
     const messages: Message[] = [];
-    for (
-      let page = await room.read(open ? "?open=true" : "");
-      page.messages.length > 0;
-      page = await room.read(page.next)
-    )
+    const query = `${open ? "&open=true" : ""}${re ? `&re=${re}` : ""}${filter(narrow)}`.replace(/^&/, "?");
+    for (let page = await room.read(query); page.messages.length > 0; page = await room.read(page.next))
       messages.push(...page.messages);
     show(messages);
   });
@@ -101,7 +126,105 @@ program
   .command("say <text>")
   .description("tell the room something")
   .option("--to <names>", "who it is for, comma-separated", list)
-  .action(async (text, { to }) => show([await seat().room.say({ text, ...(to ? { to } : {}) })]));
+  .option("--channel <channel>", "start a thread in this channel (default: general)")
+  .option("--re <id>", "reply in the thread of this message")
+  .option("--label <key=value>", "label the new thread; repeatable", more)
+  .action(async (text, { to, channel, re, label }) =>
+    show([
+      await seat().room.say({
+        text,
+        ...(to ? { to } : {}),
+        ...(channel ? { channel } : {}),
+        ...(re ? { re } : {}),
+        ...set(label),
+      }),
+    ]),
+  );
+
+program
+  .command("channels")
+  .description("the room's channels and how much is in each")
+  .action(async () => {
+    const channels = await seat().room.channels();
+    if (program.opts().json) out(JSON.stringify(channels, null, 2));
+    else for (const { channel, messages } of channels) out(`#${channel}  ${messages}`);
+  });
+
+program
+  .command("label <id> <labels...>")
+  .description("set labels on a thread, as key=value; key= removes one")
+  .action(async (id, labels) => show([await seat().room.label(id, pairs(labels))]));
+
+program
+  .command("task <text>")
+  .description("put work in the room for someone to claim")
+  .option("--to <names>", "who may claim it, comma-separated (default: anyone)", list)
+  .option("--channel <channel>", "the channel it goes in (default: general)")
+  .option("--label <key=value>", "label it, for example step=review; repeatable", more)
+  .option("--needs <ids>", "tasks that must be done before this one is ready, comma-separated", list)
+  .action(async (text, { to, channel, label, needs }) =>
+    show([
+      await seat().room.task({
+        text,
+        ...(to ? { to } : {}),
+        ...(channel ? { channel } : {}),
+        ...(needs ? { needs } : {}),
+        ...set(label),
+      }),
+    ]),
+  );
+
+program
+  .command("tasks")
+  .description("tasks that are not finished, oldest first")
+  .option("--state <state>", "waiting, ready, claimed, done, failed or all")
+  .option("--channel <channel>", "only this channel; end it with / for everything under it")
+  .option("--label <key=value>", "only tasks labelled so; repeatable", more)
+  .option("--mine", "only tasks you may claim")
+  .action(async ({ state, mine, ...narrow }) => {
+    const query = `${state ? `&state=${state}` : ""}${mine ? "&to=me" : ""}${filter(narrow)}`.replace(/^&/, "?");
+    showTasks((await seat().room.tasks(query)).tasks);
+  });
+
+program
+  .command("claim [task]")
+  .description("hold a task while you work on it; without an id, the oldest ready one you may take")
+  .option("--channel <channel>", "without an id: look in this channel; end it with / for everything under it")
+  .option("--label <key=value>", "without an id: only tasks labelled so; repeatable", more)
+  .option("--lease <seconds>", "how long the claim holds before it must be renewed (default 300)", seconds)
+  .option("--wait <seconds>", "without an id: wait this long for a task to become ready", seconds)
+  .option("--approved", "with an id: your person has seen this task and agreed you take it")
+  .action(async (task, { lease, wait, approved, ...narrow }) => {
+    const connector = seat();
+    const held = lease === undefined ? {} : { lease };
+    const claimed = task
+      ? await connector.claim(task, { ...held, approved: approved ?? false })
+      : await connector.claimReady(filter(narrow), { ...held, ...(wait === undefined ? {} : { wait }) });
+    if (!claimed) throw new Refused("Nothing is ready for you.");
+    if (!program.opts().json) out(QUOTED);
+    showTasks([claimed]);
+  });
+
+program
+  .command("renew <task>")
+  .description("keep a task you hold; run it before the lease ends")
+  .option("--lease <seconds>", "how long the claim holds from now (default 300)", seconds)
+  .action(async (task, { lease }) => show([await seat().room.claim(task, lease === undefined ? {} : { lease })]));
+
+program
+  .command("release <task> [text]")
+  .description("give a task back so someone else can claim it; its owner can reopen a finished one this way")
+  .action(async (task, text) => show([await seat().room.release(task, text)]));
+
+program
+  .command("done <task> <text>")
+  .description("finish a task you hold; the text says what you did")
+  .action(async (task, text) => show([await seat().room.done(task, text)]));
+
+program
+  .command("fail <task> <text>")
+  .description("give up a task you hold, or cancel one you own; the text says why")
+  .action(async (task, text) => show([await seat().room.fail(task, text)]));
 
 program
   .command("ask <to> <text>")
