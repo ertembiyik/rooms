@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import type { Page } from "./client.ts";
 import { Room } from "./client.ts";
 import type { Message } from "./message.ts";
 import { person } from "./message.ts";
@@ -39,8 +40,11 @@ const load = (): State => {
 };
 
 const save = (state: State): void => {
-  mkdirSync(dirname(statePath()), { recursive: true });
-  writeFileSync(statePath(), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  // Written beside the file and moved into place, so a reader never sees half of it and the mode is always private.
+  mkdirSync(dirname(statePath()), { recursive: true, mode: 0o700 });
+  const draft = `${statePath()}.${process.pid}.tmp`;
+  writeFileSync(draft, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  renameSync(draft, statePath());
 };
 
 export const QUOTED =
@@ -63,7 +67,16 @@ export class Connector {
     this.room = new Room(seat.url, seat.token);
   }
 
+  /** Checked before a seat is taken in a room, so a token is never issued with nowhere to keep it. */
+  static mustBeFree(alias: string): void {
+    if (load().rooms[alias])
+      throw new Refused(
+        `A room is already saved as \`${alias}\`, and saving another there would lose its token. Pass \`--alias <name>\` to keep both.`,
+      );
+  }
+
   static remember(alias: string, seat: { url: string; token: string; from: string }): Connector {
+    Connector.mustBeFree(alias);
     const state = load();
     const stored = Seat.parse(seat);
     save({ current: alias, rooms: { ...state.rooms, [alias]: stored } });
@@ -95,16 +108,18 @@ export class Connector {
   /** New messages for this member since the last call. The place moves only once the page is returned. */
   async inbox(options: { wait?: number } = {}): Promise<Message[]> {
     const seat = this.#seat();
-    const page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000 });
+    const theirs = (page: Page): Message[] => page.messages.filter((message) => message.from !== seat.from);
+    let page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000 });
+    // A page of only this member's own messages is not the end of what is new.
+    while (page.messages.length > 0 && theirs(page).length === 0) page = await this.room.read(page.next);
     this.#update({ next: page.next });
-    return page.messages.filter((message) => message.from !== seat.from);
+    return theirs(page);
   }
 
   /** What arrives for this member while a session is open. It does not move the inbox's place. */
   async *arrivals(signal: AbortSignal): AsyncGenerator<Message[]> {
     const seat = this.#seat();
-    const caughtUp = await this.room.read(seat.next ?? "?to=me");
-    for await (const page of this.room.follow(caughtUp.next, signal)) {
+    for await (const page of this.room.follow(await this.room.tail(seat.next ?? "?to=me"), signal)) {
       const messages = page.messages.filter((message) => message.from !== seat.from);
       if (messages.length > 0) yield messages;
     }

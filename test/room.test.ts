@@ -139,3 +139,10 @@ test.skipIf(remote !== undefined)("asking for a room that was never opened leave
   expect(response.status).toBe(404);
   expect(readdirSync(dir)).toEqual(before);
 });
+
+test("a reader waiting on the stream is woken by a message longer than one chunk", async () => {
+  const place = await dana.tail();
+  const waiting = dana.next(place, { timeoutMs: 5000 });
+  await ertem.say({ text: "x".repeat(12_000) });
+  expect((await waiting).messages.map((message) => message.text.length)).toEqual([12_000]);
+});

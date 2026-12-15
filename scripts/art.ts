@@ -11,7 +11,7 @@ const unescape = (text: string) =>
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const work = mkdtempSync(join(tmpdir(), "rooms-art-"));
 
-function shoot(html: string, out: string, width: number, height: number, scale: number, transparent: boolean) {
+function shoot(html: string, out: string, width: number, height: number, scale: number) {
   const done = Bun.spawnSync(
     [
       CHROME,
@@ -21,7 +21,6 @@ function shoot(html: string, out: string, width: number, height: number, scale: 
       `--user-data-dir=${join(work, "profile")}`,
       `--force-device-scale-factor=${scale}`,
       `--window-size=${width},${height}`,
-      ...(transparent ? ["--default-background-color=00000000"] : []),
       `--screenshot=${resolve(out)}`,
       `file://${html}`,
     ],
@@ -31,7 +30,7 @@ function shoot(html: string, out: string, width: number, height: number, scale: 
 }
 
 try {
-  shoot(resolve("scripts/art/header.html"), ".github/assets/header.png", 1600, 800, 1.5, false);
+  shoot(resolve("scripts/art/header.html"), ".github/assets/header.png", 1600, 800, 1.5);
   const dumped = Bun.spawnSync(
     [
       CHROME,

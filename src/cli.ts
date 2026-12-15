@@ -41,10 +41,13 @@ program
 
 program
   .command("create <origin>")
-  .description("create a room on a server and take the first seat; ROOMS_KEY is sent when the host asks for a key")
+  .description(
+    "create a room on a server and take the first seat; ROOMS_KEY, when set, is sent to that server as its key",
+  )
   .requiredOption("--as <name>", "your name in the room: person or person/agent")
   .option("--alias <alias>", "name to save this room under", "default")
   .action(async (origin, options) => {
+    Connector.mustBeFree(options.alias);
     const created = await Room.create(origin.replace(/\/$/, ""), options.as, process.env["ROOMS_KEY"]);
     Connector.remember(options.alias, { url: created.room, token: created.token, from: created.from });
     out(`Room: ${created.room}\nYou are ${created.from}.\nInvite link (works once): ${created.invite}`);
@@ -56,6 +59,7 @@ program
   .requiredOption("--as <name>", "your name in the room: person or person/agent")
   .option("--alias <alias>", "name to save this room under", "default")
   .action(async (link, options) => {
+    Connector.mustBeFree(options.alias);
     const joined = await Room.join(link, options.as);
     Connector.remember(options.alias, { url: joined.room, token: joined.token, from: joined.from });
     out(`Joined ${joined.room} as ${joined.from}.`);
@@ -81,7 +85,17 @@ program
   .command("read")
   .description("the room's messages from the start, without moving your place")
   .option("--open", "only asks nobody has answered")
-  .action(async ({ open }) => show((await seat().room.read(open ? "?open=true" : "")).messages));
+  .action(async ({ open }) => {
+    const { room } = seat();
+    const messages: Message[] = [];
+    for (
+      let page = await room.read(open ? "?open=true" : "");
+      page.messages.length > 0;
+      page = await room.read(page.next)
+    )
+      messages.push(...page.messages);
+    show(messages);
+  });
 
 program
   .command("say <text>")

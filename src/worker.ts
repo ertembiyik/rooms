@@ -16,19 +16,23 @@ const OPENING = "x-rooms-opening";
 
 /** One room: its SQLite storage is the home, and requests waiting for news wait inside this object. */
 export class RoomObject {
-  readonly #home: Home;
+  readonly #sql: ObjectState["storage"]["sql"];
+  #home: Home | undefined;
 
   constructor(state: ObjectState) {
-    const { sql } = state.storage;
-    this.#home = new Home({
-      run: (query, ...params) => void sql.exec(query, ...params),
-      all: (query, ...params) => sql.exec(query, ...params).toArray(),
-    });
+    this.#sql = state.storage.sql;
   }
 
   fetch(request: Request): Promise<Response> | Response {
     const url = new URL(request.url);
     const id = url.pathname.split("/")[2] ?? "";
+    // A room that was never opened is not given storage just because someone asked for its URL.
+    const opened = this.#sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'members'").toArray().length > 0;
+    if (!opened && !request.headers.has(OPENING)) return noSuchRoom();
+    this.#home ??= new Home({
+      run: (query, ...params) => void this.#sql.exec(query, ...params),
+      all: (query, ...params) => this.#sql.exec(query, ...params).toArray(),
+    });
     if (!this.#home.exists && !request.headers.has(OPENING)) return noSuchRoom();
     return handleRoom(request, this.#home, `${url.origin}/r/${id}`);
   }

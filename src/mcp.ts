@@ -18,7 +18,7 @@ const reply = async (
   }
 };
 
-/** The same five verbs as the CLI, as tools. */
+/** The CLI's verbs as tools. */
 export const serveMcp = async (connector: Connector): Promise<void> => {
   const server = new McpServer(
     { name: "rooms", version },
@@ -74,7 +74,10 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     ({ to, text, wait }) =>
       reply(async () => {
         const ask = await connector.ask(to, text);
-        const answer = wait ? await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 }) : undefined;
+        // The ask is in the room whatever happens to the wait, so its id is always handed back.
+        const answer = wait
+          ? await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 }).catch(() => undefined)
+          : undefined;
         return answer
           ? `${QUOTED}\n${quote(answer)}`
           : `Asked. No answer yet; call answer_to with ask ${ask.id} later.`;
@@ -113,6 +116,8 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   const transport = new StdioServerTransport();
   const closed = new AbortController();
   transport.onclose = () => closed.abort();
+  // The transport does not notice its client going away, and the follow loop would keep the process alive.
+  process.stdin.once("end", () => closed.abort());
   await server.connect(transport);
 
   for await (const messages of connector.arrivals(closed.signal)) {

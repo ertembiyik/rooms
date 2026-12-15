@@ -9,9 +9,15 @@ repo=${ROOMS_REPOSITORY:-ertembiyik/rooms}
 
 sha() {
 	value=$(awk -v file="$1" '$2 == file || $2 == "*" file { print $1 }' "$sums")
-	[ -n "$value" ] || { echo "formula.sh: $sums has no checksum for $1" >&2; exit 1; }
+	printf '%s' "$value" | grep -Eq '^[0-9a-f]{64}$' || { echo "formula.sh: $sums has no single checksum for $1" >&2; exit 1; }
 	printf '%s' "$value"
 }
+
+# Looked up here, not inside the heredoc, where a failure would not stop the script.
+mac_arm=$(sha room-darwin-arm64)
+mac_x64=$(sha room-darwin-x64)
+linux_arm=$(sha room-linux-arm64)
+linux_x64=$(sha room-linux-x64)
 
 base=https://github.com/$repo/releases/download/$tag
 
@@ -25,16 +31,16 @@ class Rooms < Formula
   # brew style allows no url inside on_arm and on_intel.
   if OS.mac? && Hardware::CPU.arm?
     url "$base/room-darwin-arm64"
-    sha256 "$(sha room-darwin-arm64)"
+    sha256 "$mac_arm"
   elsif OS.mac?
     url "$base/room-darwin-x64"
-    sha256 "$(sha room-darwin-x64)"
+    sha256 "$mac_x64"
   elsif Hardware::CPU.arm?
     url "$base/room-linux-arm64"
-    sha256 "$(sha room-linux-arm64)"
+    sha256 "$linux_arm"
   else
     url "$base/room-linux-x64"
-    sha256 "$(sha room-linux-x64)"
+    sha256 "$linux_x64"
   end
 
   def install

@@ -36,12 +36,11 @@ const hash = (secret: string): string => createHash("sha256").update(secret).dig
 const secret = (): string => randomBytes(32).toString("base64url");
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const POSTS_PER_MINUTE = 60;
-const PAGE = 100;
+export const POSTS_PER_MINUTE = 60;
+export const PAGE = 100;
 
 export interface ReadQuery {
   after?: string | undefined;
-  limit?: number | undefined;
   open?: boolean | undefined;
   re?: string | undefined;
   /** Only messages addressed to this member or to everyone. */
@@ -66,6 +65,8 @@ export class Home {
       "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT)",
     );
     sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
+    // The rule itself, held by the database: an ask has at most one answer.
+    sql.run("CREATE UNIQUE INDEX IF NOT EXISTS one_answer ON messages(re) WHERE kind = 'answer'");
     sql.run("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
     sql.run(
       "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
@@ -121,8 +122,11 @@ export class Home {
     if (!parsed.success) return fail(422, "bad-name", "Invalid name", z.prettifyError(parsed.error));
     const name = parsed.data;
     const names = this.members();
-    if (names.includes(name))
-      return fail(409, "name-taken", "Name taken", `\`${name}\` is already in this room. Pick another name.`);
+    // Who may join is settled before anything about existing names is said.
+    const taken = (): Outcome<never> | undefined =>
+      names.includes(name)
+        ? fail(409, "name-taken", "Name taken", `\`${name}\` is already in this room. Pick another name.`)
+        : undefined;
 
     if (input.sponsor !== undefined) {
       if (person(input.sponsor) !== person(name)) {
@@ -133,7 +137,7 @@ export class Home {
           `Your token belongs to \`${person(input.sponsor)}\`, so it can only add \`${person(input.sponsor)}/<agent>\`.`,
         );
       }
-      return ok({ from: name, token: this.#admit(name) });
+      return taken() ?? ok({ from: name, token: this.#admit(name) });
     }
 
     if (!this.inviteIsLive(input.invite)) {
@@ -144,6 +148,8 @@ export class Home {
         "The invite is missing, used or expired. Ask a member for a new invite link.",
       );
     }
+    const nameTaken = taken();
+    if (nameTaken) return nameTaken;
     if (names.some((existing) => person(existing) === person(name))) {
       return fail(
         403,
@@ -217,7 +223,6 @@ export class Home {
         );
       }
     }
-    const limit = Math.min(Math.max(query.limit ?? PAGE, 1), PAGE);
     const where = [
       "seq > ?",
       ...(query.open ? [`kind = 'ask' AND ${UNANSWERED}`] : []),
@@ -226,19 +231,20 @@ export class Home {
     const messages: Message[] = [];
     // A page thinned by `to` keeps scanning, so an empty answer always means "caught up".
     for (;;) {
-      const params = [after, ...(query.re === undefined ? [] : [query.re]), limit];
+      const params = [after, ...(query.re === undefined ? [] : [query.re]), PAGE];
       const rows = this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params);
       for (const row of rows) {
         after = row.seq;
         if (query.to === undefined || isFor(row.message, query.to)) messages.push(row.message);
       }
-      if (messages.length > 0 || rows.length < limit) break;
+      if (messages.length > 0 || rows.length < PAGE) break;
     }
     return ok({ messages, cursor: `c${after.toString(36)}` });
   }
 
   /** Resolves on the next accepted message, or when the time runs out or the caller goes away. */
   nextPost(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       const done = (): void => {
         clearTimeout(timer);
@@ -253,7 +259,9 @@ export class Home {
   }
 
   seqOf(id: string): string | undefined {
-    const [row] = this.#rows(`${ROWS} WHERE id = ?`, id);
+    const [row] = z
+      .array(z.object({ seq: z.number() }))
+      .parse(this.#sql.all("SELECT seq FROM messages WHERE id = ?", id));
     return row && `c${row.seq.toString(36)}`;
   }
 

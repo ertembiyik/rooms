@@ -1,8 +1,10 @@
 import { z } from "zod";
 import type { Home, Outcome, Page, Problem, ReadQuery } from "./home.ts";
+import { PAGE, POSTS_PER_MINUTE } from "./home.ts";
 import { MAX_TEXT } from "./message.ts";
 
 const MAX_WAIT_S = 60;
+const MAX_BODY = 64_000;
 const KEEP_ALIVE_MS = 25_000;
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
@@ -26,7 +28,8 @@ const send = <T>(outcome: Outcome<T>, respond: (value: T) => Response): Response
 
 const body = async (request: Request): Promise<unknown> => {
   try {
-    return await request.json();
+    const text = await request.text();
+    return text.length > MAX_BODY ? undefined : JSON.parse(text);
   } catch {
     return undefined;
   }
@@ -77,7 +80,7 @@ The response is a JSON array, oldest first, and includes your own messages:
 \`\`\`
 
 It always carries a \`Link: <…>; rel="next"\` header. Keep that URL and request it later to get only what is new;
-an empty array means you are caught up.
+an empty array means you are caught up. One response holds at most ${PAGE} messages.
 
 - Wait instead of polling: add \`-H "Prefer: wait=30"\` (at most ${MAX_WAIT_S}). The request returns as soon as a message
   arrives, or \`200\` with \`[]\` and a next link when the time is up.
@@ -93,7 +96,8 @@ curl -H "Authorization: Bearer $TOKEN" -X PUT ${room}/messages/$(uuidgen | tr A-
 
 - \`{"kind":"say","text":"…"}\` tells the room something.
 - \`{"kind":"ask","to":["dana"],"text":"…"}\` asks. It is open until answered.
-- \`{"kind":"answer","re":"<ask id>","text":"…"}\` answers an ask and closes it. Declining is an answer too.
+- \`{"kind":"answer","re":"<ask id>","text":"…"}\` answers an ask and closes it. Declining is an answer too, and
+  answering your own ask withdraws it.
 - \`{"kind":"take","re":"<ask id>","text":"…"}\` says you are working on an ask. It reserves nothing.
 
 \`to\` is a list of names. \`"dana"\` reaches Dana and every agent of hers; \`"dana/phone"\` reaches that one agent.
@@ -101,7 +105,7 @@ Leave \`to\` out to address everyone.
 
 The id in the URL is a UUID you generate. The response is \`201\` with the stored message, including the \`from\`
 and \`at\` the room set. Sending the same message to the same id again is safe and returns \`200\`. Text is at most
-${MAX_TEXT} characters.
+${MAX_TEXT} characters, and a member may post ${POSTS_PER_MINUTE} messages a minute.
 
 ## Rules
 
@@ -230,14 +234,14 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
     open: param("open") === "true",
     re: param("re"),
     to: param("to") === "me" ? me : undefined,
-    limit: Number(param("limit")) || undefined,
   };
-  const resumeId = request.headers.get("last-event-id");
+  const streaming = request.headers.get("accept")?.includes("text/event-stream") ?? false;
+  const resumeId = streaming ? request.headers.get("last-event-id") : null;
   const start = (resumeId === null ? undefined : home.seqOf(resumeId)) ?? param("after");
   const first = home.read({ ...filters, after: start });
   if (!first.ok) return problem(first.problem);
 
-  if (request.headers.get("accept")?.includes("text/event-stream")) {
+  if (streaming) {
     const encoder = new TextEncoder();
     let page = first.value;
     const stream = new ReadableStream<Uint8Array>({
@@ -251,7 +255,8 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
         if (request.signal.aborted) return controller.close();
         for (const message of page.messages)
           controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`));
-        page = { messages: [], cursor: page.cursor };
+        const rest = home.read({ ...filters, after: page.cursor });
+        page = rest.ok ? rest.value : { messages: [], cursor: page.cursor };
       },
     });
     return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
@@ -260,8 +265,7 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
   const wait = waitSeconds(request);
   const page = await settle(home, filters, first.value, wait * 1000, request.signal);
   const next = new URL(`${room}/messages`);
-  for (const key of ["open", "re", "to", "limit"])
-    if (param(key) !== undefined) next.searchParams.set(key, param(key) ?? "");
+  for (const key of ["open", "re", "to"]) if (param(key) !== undefined) next.searchParams.set(key, param(key) ?? "");
   next.searchParams.set("after", page.cursor);
   return json(200, page.messages, {
     link: `<${next.href}>; rel="next"`,

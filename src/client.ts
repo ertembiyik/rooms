@@ -15,13 +15,20 @@ export class RoomError extends Error {
 
 const parse = async <T>(response: Response, schema: z.ZodType<T>): Promise<T> => {
   const text = await response.text();
+  // A proxy in front of a room may answer with something that is not JSON at all.
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new RoomError(response.status, response.statusText, text.slice(0, 500) || "The room sent an empty reply.");
+  }
   if (!response.ok) {
-    const problem = Problem.safeParse(JSON.parse(text || "{}"));
+    const problem = Problem.safeParse(body);
     throw problem.success
       ? new RoomError(problem.data.status, problem.data.title, problem.data.detail)
-      : new RoomError(response.status, response.statusText, text);
+      : new RoomError(response.status, response.statusText, text.slice(0, 500));
   }
-  return schema.parse(JSON.parse(text));
+  return schema.parse(body);
 };
 
 const Joined = z.object({ from: z.string(), token: z.string() });
@@ -74,10 +81,6 @@ export class Room {
     return { room, ...(await parse(response, Joined)) };
   }
 
-  async describe(): Promise<string> {
-    return (await fetch(this.url, { headers: this.#headers() })).text();
-  }
-
   async members(): Promise<string[]> {
     return (
       await parse(
@@ -103,7 +106,7 @@ export class Room {
 
   /** `from` is a `next` link from an earlier page, or a query such as `?open=true&to=me`. */
   async read(from = "", options: { wait?: number; signal?: AbortSignal } = {}): Promise<Page> {
-    const url = from.startsWith("http") ? from : `${this.url}/messages${from}`;
+    const url = from.startsWith("?") || from === "" ? `${this.url}/messages${from}` : this.#mine(from);
     const response = await fetch(url, {
       headers: { ...this.#headers(), ...(options.wait ? { prefer: `wait=${options.wait}` } : {}) },
       ...(options.signal ? { signal: options.signal } : {}),
@@ -111,7 +114,7 @@ export class Room {
     const messages = await parse(response, z.array(Message));
     const next = NEXT.exec(response.headers.get("link") ?? "")?.[1];
     if (next === undefined) throw new RoomError(502, "No next link", 'The room answered without a `rel="next"` link.');
-    return { messages, next };
+    return { messages, next: this.#mine(new URL(next, url).href) };
   }
 
   say(input: Send): Promise<Message> {
@@ -135,7 +138,8 @@ export class Room {
    * The room's event stream is only the signal that there is news; the list is always read with GET.
    */
   async next(from: string, options: { timeoutMs: number; signal?: AbortSignal }): Promise<Page> {
-    let page = await this.read(from);
+    const signal = options.signal ? { signal: options.signal } : {};
+    let page = await this.read(from, signal);
     if (page.messages.length > 0 || options.timeoutMs <= 0) return page;
     const until = AbortSignal.any([
       AbortSignal.timeout(options.timeoutMs),
@@ -143,9 +147,16 @@ export class Room {
     ]);
     while (page.messages.length === 0 && !until.aborted) {
       await this.#news(page.next, until);
-      if (!until.aborted) page = await this.read(page.next);
+      if (!until.aborted) page = await this.read(page.next, signal);
     }
     return page;
+  }
+
+  /** The place after everything the room holds now. */
+  async tail(from = ""): Promise<string> {
+    let page = await this.read(from);
+    while (page.messages.length > 0) page = await this.read(page.next);
+    return page.next;
   }
 
   /** Every page from `from` onward, as it arrives, until the signal aborts. */
@@ -182,11 +193,13 @@ export class Room {
       });
       if (!response.ok || !response.body) throw new RoomError(response.status, "No stream", await response.text());
       const decoder = new TextDecoder();
-      let seen = "";
+      // Enough of the previous chunk to see a `data:` that was split across two.
+      let carry = "";
       const reader = response.body.getReader();
       for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-        seen = (seen + decoder.decode(z.instanceof(Uint8Array).parse(chunk.value), { stream: true })).slice(-4096);
+        const seen = carry + decoder.decode(z.instanceof(Uint8Array).parse(chunk.value), { stream: true });
         if (/^data:/m.test(seen)) return;
+        carry = seen.slice(-5);
       }
     } catch (error) {
       if (until.aborted) return;
@@ -208,6 +221,12 @@ export class Room {
       body: JSON.stringify(draft),
     });
     return parse(response, Message);
+  }
+
+  /** The token goes only to this room's own list, whatever link a response carries. */
+  #mine(link: string): string {
+    if (link === `${this.url}/messages` || link.startsWith(`${this.url}/messages?`)) return link;
+    throw new RoomError(502, "Foreign link", `The room pointed at ${link}, which is not its own message list.`);
   }
 
   #headers(): Record<string, string> {

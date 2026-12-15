@@ -144,3 +144,11 @@ test("a room in one SQLite file is shared by everything that opens the file", ()
   const page = fileHome(path).read();
   expect(page.ok && page.value.messages.map((message) => message.text)).toEqual(["On disk"]);
 });
+
+test("joining a second room does not overwrite the first one's saved token", async () => {
+  const again = await room("sam", "create", server.origin, "--as", "sam/laptop");
+  expect(again.code).toBe(1);
+  expect(again.err).toContain("--alias");
+  expect((await room("sam", "members")).out).toContain("dana/phone");
+  expect((await room("sam", "create", server.origin, "--as", "sam/laptop", "--alias", "other")).code).toBe(0);
+});
