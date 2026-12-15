@@ -209,7 +209,7 @@ program
   .command("renew <task>")
   .description("keep a task you hold; run it before the lease ends")
   .option("--lease <seconds>", "how long the claim holds from now (default 300)", seconds)
-  .action(async (task, { lease }) => show([await seat().room.claim(task, lease === undefined ? {} : { lease })]));
+  .action(async (task, { lease }) => show([await seat().renew(task, lease)]));
 
 program
   .command("release <task> [text]")

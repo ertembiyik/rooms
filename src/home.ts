@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import { Draft, GENERAL, Message, Name, PHASES, Task, isFor, isTaskEvent, person, stable } from "./message.ts";
+import { DERIVED, Draft, GENERAL, Message, Name, PHASES, Task, isFor, isTaskEvent, person, stable } from "./message.ts";
 import type { Held } from "./tasks.ts";
 import { step } from "./tasks.ts";
 
@@ -36,14 +36,16 @@ const ROWS = "SELECT seq, id, json FROM messages";
 const FOR = "EXISTS (SELECT 1 FROM recipients WHERE recipients.seq = messages.seq AND name IN (?, ?, ?))";
 const NEXT_FOR = "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?)";
 const LABELLED = "EXISTS (SELECT 1 FROM labels WHERE labels.id = messages.id AND key = ? AND value = ?)";
-// A task's phase, in the one place that reads it: finished, else blocked by a need, else held, else free.
+// A task's phase, in the one place that reads it: finished, else held, else blocked by a need, else free.
+// Held comes first, so reopening something a task needed never takes it from whoever is working on it.
 const TASKS = `SELECT messages.seq AS seq, messages.json AS json, tasks.holder AS holder, tasks.until AS until,
   tasks.result AS result,
   (SELECT json_group_object(key, value) FROM labels WHERE labels.id = tasks.id) AS labels,
   CASE WHEN tasks.state != 'open' THEN tasks.state
+    WHEN tasks.until > ? THEN 'claimed'
     WHEN EXISTS (SELECT 1 FROM needs JOIN tasks need ON need.id = needs.needed
       WHERE needs.task = tasks.id AND need.state != 'done') THEN 'waiting'
-    WHEN tasks.until > ? THEN 'claimed' ELSE 'ready' END AS phase
+    ELSE 'ready' END AS phase
   FROM tasks JOIN messages ON messages.id = tasks.id`;
 const UNANSWERED = "NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.re = messages.id AND reply.kind = 'answer')";
 
@@ -324,6 +326,13 @@ export class Home {
           `\`needs\` lists ids of tasks in this room; ${needed} is not one.`,
         );
 
+    if (kind === "label" && parent?.re !== undefined)
+      return fail(
+        422,
+        "not-a-thread",
+        "Not a thread",
+        `Labels belong to a thread's first message. ${parent.id} is a reply; label ${parent.re} instead.`,
+      );
     const message: Message = { ...draft.data, channel, id, from, at: new Date(now).toISOString() };
     const [row] = this.#sql.all(
       "INSERT INTO messages(id, json, kind, re, channel) VALUES (?, ?, ?, ?, ?) RETURNING seq",
@@ -412,8 +421,13 @@ export class Home {
   #view(row: SqlRow): Task {
     const phase = String(row.phase);
     const labels: unknown = JSON.parse(String(row.labels ?? "{}"));
+    const message = Object.fromEntries(
+      Object.entries(Message.parse(JSON.parse(String(row.json)))).filter(
+        ([key]) => !DERIVED.some((own) => own === key),
+      ),
+    );
     return Task.parse({
-      ...Message.parse(JSON.parse(String(row.json))),
+      ...message,
       state: phase,
       labels,
       ...(row.holder !== null && phase !== "ready" && phase !== "waiting" ? { holder: row.holder } : {}),

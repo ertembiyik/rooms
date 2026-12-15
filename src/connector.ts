@@ -61,7 +61,7 @@ export const quote = (message: Message): string => {
 export const quoteTask = (task: Task): string => {
   const held = task.holder && task.state !== "ready" ? ` by ${task.holder}` : "";
   const until = task.until ? ` until ${task.until}` : "";
-  const labels = Object.entries(task.labels).map(([key, value]) => ` ${key}=${value}`);
+  const labels = Object.entries(task.labels).map(([key, value]) => ` ${key}=${JSON.stringify(value)}`);
   const to = task.to ? ` to ${task.to.join(", ")}` : "";
   const result = task.result ? ` -> ${JSON.stringify(task.result)}` : "";
   return `[task ${task.id} ${task.state}${held}${until} #${task.channel ?? "general"}${labels.join("")}] ${task.from}${to} wrote: ${JSON.stringify(task.text)}${result}`;
@@ -178,18 +178,34 @@ export class Connector {
 
   /** A task's text is work an agent is about to do, so whose tasks it takes is the person's call too. */
   async claim(task: string, options: { lease?: number; approved: boolean }): Promise<Task> {
-    this.#leave((await this.room.taskById(task)).from, options.approved, TAKING);
+    const now = await this.room.taskById(task);
+    // Keeping a task this member already holds was agreed to when it was taken.
+    if (!this.#holds(now)) this.#leave(now.from, options.approved, TAKING);
     await this.room.claim(task, options.lease === undefined ? {} : { lease: options.lease });
     return this.room.taskById(task);
+  }
+
+  /** Extends a hold. It never takes a task, so it cannot get round whose tasks this member may take. */
+  async renew(task: string, lease?: number): Promise<Message> {
+    if (!this.#holds(await this.room.taskById(task)))
+      throw new Refused("You do not hold that task. Take it with `room claim` first.");
+    return this.room.claim(task, lease === undefined ? {} : { lease });
+  }
+
+  #holds(task: Task): boolean {
+    return task.state === "claimed" && task.holder === this.from;
   }
 
   /** The oldest ready task this member may take, held; or nothing if none turns up within `wait` seconds. */
   async claimReady(query: string, options: { lease?: number; wait?: number } = {}): Promise<Task | undefined> {
     const deadline = Date.now() + (options.wait ?? 0) * 1000;
     for (;;) {
-      const { tasks, watch } = await this.room.tasks(`?state=ready&to=me${query}`);
+      let page = await this.room.tasks(`?state=ready&to=me${query}`);
+      const { watch } = page;
+      const ready = page.tasks;
+      for (; page.tasks.length > 0; ready.push(...page.tasks)) page = await this.room.tasks(page.next);
       let unapproved: Task | undefined;
-      for (const task of tasks) {
+      for (const task of ready) {
         const policy = task.from === this.from ? "auto" : this.policyFor(task.from);
         if (policy === "confirm") unapproved ??= task;
         if (policy !== "auto") continue;

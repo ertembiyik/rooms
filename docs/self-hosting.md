@@ -84,7 +84,9 @@ serve({
 });
 ```
 
-`home.seat(name)` makes the caller a member under that name if they are not one yet, so nobody needs an invite.
+`home.seat(name)` makes the caller a member under that name if they are not one yet. With a login of your own,
+tokens and invites are switched off: joining and making invites answer `404`, and a room is opened by whoever your
+login names.
 Return nothing for a caller you cannot name and they get `401`. The same function is the fourth argument of
 `handleRoom`, for the Worker or any other host.
 

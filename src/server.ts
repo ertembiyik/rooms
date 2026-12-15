@@ -56,7 +56,10 @@ export const serve = (options: {
         const refused = mayOpen(request, options.key);
         if (refused) return refused;
         const id = newRoomId();
-        const opening = new Request(`${origin}/r/${id}`, { method: "POST", body: await request.text() });
+        // A host's own login reads the opener from the request; the host key in `authorization` stays behind.
+        const headers = new Headers(request.headers);
+        headers.delete("authorization");
+        const opening = new Request(`${origin}/r/${id}`, { method: "POST", headers, body: await request.text() });
         const created = home(id, true);
         return created ? handleRoom(opening, created, `${origin}/r/${id}`, options.login) : noSuchRoom();
       }

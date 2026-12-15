@@ -58,29 +58,43 @@ export const Draft = z
     error: '`label` needs `labels`, such as {"state":"review"}; null removes a key',
     path: ["labels"],
   })
+  .refine((draft) => draft.kind === "label" || draft.labels === undefined || draft.re === undefined, {
+    error: "labels belong to a thread: put them on its first message, or send a `label` for it",
+    path: ["labels"],
+  })
   .refine((draft) => draft.kind === "label" || Object.values(draft.labels ?? {}).every((value) => value !== null), {
     error: "only a `label` message removes a key with null",
     path: ["labels"],
   });
 export type Draft = z.infer<typeof Draft>;
 
+const lenient = <T>(schema: z.ZodType<T>): z.ZodType<T | undefined> =>
+  z.unknown().transform((value) => {
+    const parsed = schema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  });
+
+// A reader takes what an older or newer room wrote: a kind it does not know, or these names used for something else.
 export const Message = z.looseObject({
   id: z.uuid(),
   from: Name,
   at: z.iso.datetime(),
-  kind: z.enum(KINDS),
+  kind: z.string(),
   text: z.string(),
   to: z.array(Name).optional(),
   re: z.uuid().optional(),
-  channel: Channel.optional(),
-  labels: Labels.optional(),
-  lease: z.number().optional(),
-  needs: z.array(z.uuid()).optional(),
+  channel: lenient(z.string()).optional(),
+  labels: lenient(z.record(z.string(), z.string().nullable())).optional(),
+  lease: lenient(z.number()).optional(),
+  needs: lenient(z.array(z.string())).optional(),
 });
 export type Message = z.infer<typeof Message>;
 
 export const PHASES = ["waiting", "ready", "claimed", "done", "failed"] as const;
 export type Phase = (typeof PHASES)[number];
+
+/** What the room works out for a task. An author's own fields of these names are not part of it. */
+export const DERIVED = ["state", "holder", "until", "result", "labels"] as const;
 
 /** A task as the room sees it now: its first message, plus the state the later ones left it in. */
 export const Task = Message.extend({

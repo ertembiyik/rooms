@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { KINDS } from "./message.ts";
 import { Message, Task } from "./message.ts";
 
 const Problem = z.looseObject({ status: z.number(), title: z.string(), detail: z.string() });
@@ -166,14 +167,21 @@ export class Room {
     return this.#put({ kind: "label", text, labels, re });
   }
 
-  /** Tasks as they stand now. `watch` returns when anything in the room changes after this answer. */
-  async tasks(query = ""): Promise<{ tasks: Task[]; watch: string }> {
-    const response = await fetch(`${this.url}/tasks${query}`, this.#with());
+  /**
+   * Tasks as they stand now. `from` is a query such as `?state=ready`, or `next` from an earlier page.
+   * `watch` returns when anything in the room changes after this answer.
+   */
+  async tasks(from = ""): Promise<{ tasks: Task[]; next: string; watch: string }> {
+    const url = from.startsWith(this.url) ? this.#mine(from, "tasks") : `${this.url}/tasks${from}`;
+    const response = await fetch(url, this.#with());
     const tasks = await parse(response, z.array(Task));
-    const watch = MONITOR.exec(response.headers.get("link") ?? "")?.[1];
+    const links = response.headers.get("link") ?? "";
+    const next = NEXT.exec(links)?.[1];
+    const watch = MONITOR.exec(links)?.[1];
+    if (next === undefined) throw new RoomError(502, "No next link", 'The room answered without a `rel="next"` link.');
     if (watch === undefined)
       throw new RoomError(502, "No monitor link", 'The room answered without a `rel="monitor"` link.');
-    return { tasks, watch: this.#mine(watch) };
+    return { tasks, next: this.#mine(next, "tasks"), watch: this.#mine(watch) };
   }
 
   async taskById(id: string): Promise<Task> {
@@ -273,7 +281,7 @@ export class Room {
     id = crypto.randomUUID(),
     ...draft
   }: Omit<Send, "labels"> & {
-    kind: Message["kind"];
+    kind: (typeof KINDS)[number];
     labels?: Record<string, string | null>;
     lease?: number;
     needs?: string[];
@@ -286,9 +294,9 @@ export class Room {
   }
 
   /** The token goes only to this room's own list, whatever link a response carries. */
-  #mine(link: string): string {
-    if (link === `${this.url}/messages` || link.startsWith(`${this.url}/messages?`)) return link;
-    throw new RoomError(502, "Foreign link", `The room pointed at ${link}, which is not its own message list.`);
+  #mine(link: string, list: "messages" | "tasks" = "messages"): string {
+    if (link === `${this.url}/${list}` || link.startsWith(`${this.url}/${list}?`)) return link;
+    throw new RoomError(502, "Foreign link", `The room pointed at ${link}, which is not its own ${list} list.`);
   }
 
   /** A request that carries the token. It follows no redirect, which could take the token somewhere else. */

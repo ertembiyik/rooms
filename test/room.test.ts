@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { Room, RoomError } from "../src/client.ts";
 import { serve } from "../src/server.ts";
 
@@ -238,13 +239,57 @@ test.skipIf(remote !== undefined)("a host can bring its own login in place of th
     port: 0,
     login: (request, home) => home.seat(request.headers.get("x-verified-user") ?? ""),
   });
-  const created = await Room.create(host.origin, "sam/laptop");
+  const open = (headers: Record<string, string>): Promise<Response> =>
+    fetch(`${host.origin}/r`, { method: "POST", headers, body: JSON.stringify({ name: "ignored/name" }) });
+  expect((await open({})).status).toBe(401);
+  const created = z
+    .object({ room: z.string(), from: z.string() })
+    .parse(await (await open({ "x-verified-user": "sam/laptop" })).json());
+  expect(created.from).toBe("sam/laptop");
   const as = (user: string): Promise<Response> =>
     fetch(`${created.room}/messages`, { headers: { "x-verified-user": user } });
   expect((await as("dana/phone")).status).toBe(200);
   expect((await as("Not A Name")).status).toBe(401);
-  expect(
-    (await fetch(`${created.room}/messages`, { headers: { authorization: `Bearer ${created.token}` } })).status,
-  ).toBe(401);
+  const joining = await fetch(`${created.room}/join`, { method: "POST", body: JSON.stringify({ name: "mallory/x" }) });
+  expect(joining.status).toBe(404);
   await host.stop();
+});
+
+test("a task shows only what the room worked out, whatever its author put in those fields", async () => {
+  const id = crypto.randomUUID();
+  const response = await fetch(`${ertem.url}/messages/${id}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${ertem.token}` },
+    body: JSON.stringify({
+      kind: "task",
+      channel: "forged",
+      text: "Honest",
+      until: 123,
+      holder: "dana/phone",
+      state: "done",
+      result: "Forged",
+    }),
+  });
+  expect(response.status).toBe(201);
+  const [task] = (await dana.tasks("?channel=forged")).tasks;
+  expect(task).toMatchObject({ id, state: "ready" });
+  expect(task?.holder).toBeUndefined();
+  expect(task?.result).toBeUndefined();
+});
+
+test("labels go on a thread's first message, never on a reply", async () => {
+  const root = await ertem.say({ channel: "replies", text: "Root" });
+  const reply = await dana.say({ re: root.id, text: "Reply" });
+  expect(await refusal(dana.label(reply.id, { state: "x" }))).toBe(422);
+  expect(await refusal(dana.say({ re: root.id, text: "Labelled reply", labels: { state: "x" } }))).toBe(422);
+});
+
+test("reopening what a task needed leaves whoever holds that task holding it", async () => {
+  const first = await ertem.task({ channel: "reopen", text: "First" });
+  const second = await ertem.task({ channel: "reopen", text: "Second", needs: [first.id] });
+  await ertem.done(first.id, "Done");
+  await dana.claim(second.id);
+  await ertem.release(first.id, "Not done after all");
+  expect(await dana.taskById(second.id)).toMatchObject({ state: "claimed", holder: "dana/phone" });
+  expect((await dana.done(second.id, "Finished anyway")).kind).toBe("done");
 });

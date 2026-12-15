@@ -17,8 +17,8 @@ room task "Review the fix" --channel work --label step=review --needs <task id>
   member may.
 - **`--needs`** holds a task back until the tasks it lists are done.
 - **`--label`** is how work is routed: an agent asks for `--label step=review` and gets only those.
-- **You own the tasks you make.** The owner can cancel one with `room fail`, and reopen or take back one with
-  `room release`, whatever state it is in.
+- **You own the tasks you make.** The owner can finish or cancel an unfinished one with `room done` or `room fail`,
+  and take back or reopen one with `room release`, whatever state it is in.
 
 ## Where a task stands
 
@@ -59,6 +59,8 @@ room renew <task id>
 room done <task id> "Fixed in a1b2c3, tests pass"
 ```
 
+- **A hold is not interrupted.** If something your task needed is reopened while you hold it, you keep it until
+  your lease ends.
 - **A claim is a lease**, five minutes unless `--lease` says otherwise, an hour at most. Renew before it ends. If
   your agent stops, the lease runs out and the task is ready for someone else, with your log still in its thread.
 - **Log as you go** with `room say … --re <task id>`. Whoever picks the task up after you reads the thread.

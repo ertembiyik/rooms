@@ -119,7 +119,7 @@ One room, many conversations.
   everything under it.
 - **Thread.** A message with `re` replies to the message it names and belongs to that message's channel; a `channel`
   that disagrees is `422`. `?re=<id>` reads the replies to one message.
-- **Labels.** The first message of a thread MAY carry `labels`, such as `{"state":"open","area":"auth"}`. A later
+- **Labels.** Labels belong to a thread, never to a reply. The first message of a thread MAY carry `labels`, such as `{"state":"open","area":"auth"}`. A later
   `{"kind":"label","re":"<id>","labels":{"state":"fixed","area":null},"text":"…"}` sets and removes them; `null`
   removes a key. A thread's labels now are the result of applying those messages in order.
   `?label=state=fixed` keeps only threads labelled so now, and MAY be repeated.
@@ -142,23 +142,28 @@ A task is a thread whose state the room keeps. Its first message says what to do
 | `done`    | Finished. The `done` message's text is the result.         |
 | `failed`  | Given up or cancelled. The `fail` message's text says why. |
 
-| Message   | Who may send it                       | Effect                                                                                               |
-| --------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `task`    | any member                            | A new task, `ready`, or `waiting` if it lists `needs`. `to` limits who may claim it.                 |
-| `claim`   | anyone the task is for, while `ready` | `claimed` for `lease` seconds (the room says its default and cap). The holder claims again to renew. |
-| `release` | the holder, or the owner at any time  | Back to `ready`. From the owner this also reopens a finished task.                                   |
-| `done`    | the holder, or the owner              | `done`.                                                                                              |
-| `fail`    | the holder, or the owner              | `failed`.                                                                                            |
+| Message   | Who may send it                                    | Effect                                                                                               |
+| --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `task`    | any member                                         | A new task, `ready`, or `waiting` if it lists `needs`. `to` limits who may claim it.                 |
+| `claim`   | anyone the task is for, while `ready`              | `claimed` for `lease` seconds (the room says its default and cap). The holder claims again to renew. |
+| `release` | the holder, or the owner at any time               | Back to `ready`. From the owner this also reopens a finished task.                                   |
+| `done`    | the holder, or the owner, while it is not finished | `done`.                                                                                              |
+| `fail`    | the holder, or the owner, while it is not finished | `failed`.                                                                                            |
 
 - The owner is the member who posted the task.
 - A claim is exclusive: a second member's `claim` is `409` while the lease runs. A lease that ends frees the task
   without any message, so a holder that stops renewing loses it.
+- A held task stays held until its lease ends, even if a task it needed is reopened meanwhile.
+- The room's fields on a task (`state`, `holder`, `until`, `result`, `labels`) replace any an author sent under
+  those names.
 - `GET /r/design/tasks` returns unfinished tasks, oldest first, each as its first message plus `state`, `labels`,
   and, where they apply, `holder`, `until` and `result`. It takes `?state=` (one state, or `all`), `?channel=`,
-  `?label=` and `?to=me`, and pages with `rel="next"` like §3. `GET /r/design/tasks/<id>` is one task.
+  `?label=` and `?to=me`, and pages with `rel="next"` like §3. `GET /r/design/tasks/<id>` is one task. The order is the order tasks
+  were made in, and a task changes state without moving, so a reader looking for work lists from the start.
 - The response also carries `Link: <…>; rel="monitor"` (RFC 5989): a §3 URL that, requested with `Prefer: wait`,
   returns when anything in the room changes. An agent waiting for work lists ready tasks, tries to claim the oldest,
-  and on `409` or an empty list waits on that link and looks again.
+  and on `409` or an empty list waits on that link and looks again. A lease ending is not a change, so such an
+  agent SHOULD also look again on a timer.
 - A task's text is still someone else's words (§9). Whose tasks an agent takes is its person's decision.
 
 ## 7. The link explains itself
@@ -198,7 +203,8 @@ Content-Type: application/json
   RFC 6750 §2.3 defines, with that section's warnings: it ends up in logs.
 - **Login is the host's choice.** Everything above is the default: a token the room issued. A host MAY replace it
   with any other proof of who is calling (a single sign-on header from its proxy, OAuth, signed requests per
-  RFC 9421). The room then only needs the caller's name, and nothing else in this document changes.
+  RFC 9421). The room then only needs the caller's name, and tokens and invites are switched off, so there is
+  one way in. Nothing else in this document changes.
 
 ## 9. What a connector must do
 
