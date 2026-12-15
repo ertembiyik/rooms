@@ -106,8 +106,8 @@ serve({
 `home.seat(name)` makes the caller a member under that name if they are not one yet. With a login of your own,
 tokens and invites are switched off: joining and making invites answer `404`, and a room is opened by whoever your
 login names.
-Return nothing for a caller you cannot name and they get `401`. The same function is the fourth argument of
-`handleRoom`, for the Worker or any other host.
+Return nothing for a caller you cannot name and they get `401`. For the Worker or any other host, pass it to
+`handleRoom` as `{ login }`.
 
 A login is trusted completely: only read a header that your proxy sets and that a caller cannot send themselves,
 and bind the server to `127.0.0.1` so the proxy is the only way in.

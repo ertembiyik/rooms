@@ -86,6 +86,10 @@ const ANSWERING: Act = {
 };
 const TAKING: Act = { doing: "taking tasks from", show: "the task", again: "claim it again as approved" };
 
+/** Attachments made only once the act they belong to is allowed, so nothing is uploaded for a refused one. */
+export type Attach = () => Promise<{ attachments?: Attachment[] }>;
+const none: Attach = () => Promise.resolve({});
+
 /** A member's place in one room, with the duties a connector owes the person behind it. */
 export class Connector {
   readonly room: Room;
@@ -154,14 +158,14 @@ export class Connector {
     }
   }
 
-  async ask(to: string[], text: string, attachments?: Attachment[]): Promise<Message> {
+  async ask(to: string[], text: string, attach: Attach = none): Promise<Message> {
     const hourAgo = Date.now() - 60 * 60 * 1000;
     const asked = this.#seat().asked.filter((at) => at > hourAgo);
     if (asked.length >= ASKS_PER_HOUR)
       throw new Refused(
         `This agent has asked ${ASKS_PER_HOUR} questions in the last hour. Check with your person before asking more.`,
       );
-    const message = await this.room.ask({ to, text, ...(attachments ? { attachments } : {}) });
+    const message = await this.room.ask({ to, text, ...(await attach()) });
     this.#update({ asked: [...asked, Date.now()] });
     return message;
   }
@@ -176,10 +180,10 @@ export class Connector {
   }
 
   /** `approved` says this member's person has seen the question and the reply. */
-  async answer(ask: string, text: string, approved: boolean, attachments?: Attachment[]): Promise<Message> {
+  async answer(ask: string, text: string, approved: boolean, attach: Attach = none): Promise<Message> {
     // Answering your own ask withdraws it; that needs nobody's leave.
     this.#leave((await this.room.get(ask)).from, approved, ANSWERING);
-    return this.room.answer(ask, { text, ...(attachments ? { attachments } : {}) });
+    return this.room.answer(ask, { text, ...(await attach()) });
   }
 
   /** A task's text is work an agent is about to do, so whose tasks it takes is the person's call too. */

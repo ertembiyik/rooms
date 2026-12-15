@@ -201,9 +201,12 @@ export class Room {
 
   /** The bytes of a file this room keeps. Any other URL is refused: the token goes nowhere else. */
   async download(url: string): Promise<Uint8Array> {
-    if (!url.startsWith(`${this.url}/files/`))
+    // Compared after parsing, so `..` or an odd spelling cannot make another address look like this room's.
+    const parsed = URL.canParse(url) ? new URL(url) : undefined;
+    const id = parsed?.href.startsWith(`${this.url}/files/`) ? parsed.href.slice(`${this.url}/files/`.length) : "";
+    if (!z.uuid().safeParse(id).success)
       throw new RoomError(400, "Not this room's file", `${url} is not a file kept by this room. Open it another way.`);
-    const response = await fetch(url, this.#with());
+    const response = await fetch(`${this.url}/files/${id}`, this.#with());
     if (!response.ok) await parse(response, z.never());
     return new Uint8Array(await response.arrayBuffer());
   }

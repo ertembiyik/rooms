@@ -29,10 +29,13 @@ const Labels = z
 
 /** Something outside the list that a message points at: a document, a pull request, a file the room keeps. */
 const Attachment = z.object({
+  // Checked as it will be stored, so what the room hands back can always be sent again.
   url: z
     .url({ protocol: /^https?$/ })
-    .max(2000)
-    .transform((url) => new URL(url).href),
+    .transform((url) => new URL(url))
+    .refine((url) => url.username === "" && url.password === "", { error: "a link must not carry a login" })
+    .transform((url) => url.href)
+    .pipe(z.string().max(2000)),
   title: z.string().min(1).max(200).optional(),
   type: z.string().min(1).max(100).optional(),
   size: z.int().min(0).optional(),

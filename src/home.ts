@@ -419,10 +419,12 @@ export class Home {
       .map((row) => ({ channel: String(row.channel), messages: Number(row.messages) }));
   }
 
-  /** Records a file a member is about to store. It counts against the same limit as posting. */
-  addFile(from: string, file: StoredFile): Outcome<{ id: string }> {
-    const limited = this.#throttle(from);
-    if (limited) return limited;
+  /** Asked before a member's upload is read at all. It counts against the same limit as posting. */
+  mayStore(from: string): Outcome<true> {
+    return this.#throttle(from) ?? ok(true);
+  }
+
+  addFile(file: StoredFile & { by: string }): string {
     const id = crypto.randomUUID();
     this.#sql.run(
       "INSERT INTO files(id, name, type, size, by, at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -430,10 +432,15 @@ export class Home {
       file.name,
       file.type,
       file.size,
-      from,
+      file.by,
       this.#now(),
     );
-    return ok({ id });
+    return id;
+  }
+
+  /** For a file whose bytes never made it into storage. */
+  dropFile(id: string): void {
+    this.#sql.run("DELETE FROM files WHERE id = ?", id);
   }
 
   file(id: string): StoredFile | undefined {

@@ -328,3 +328,10 @@ test.skipIf(remote !== undefined)(
     expect(response.status).toBe(413);
   },
 );
+
+test("a link that carries a login is refused, and a download address is checked after it is parsed", async () => {
+  expect(await refusal(ertem.say({ text: "Creds", attachments: [{ url: "https://user:pass@example.org/x" }] }))).toBe(
+    422,
+  );
+  expect(await refusal(dana.download(`${dana.url}/files/../messages`))).toBe(400);
+});

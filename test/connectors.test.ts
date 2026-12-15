@@ -10,6 +10,12 @@ import { fileHome, serve } from "../src/server.ts";
 
 const bin = join(import.meta.dir, "../src/bin.ts");
 const homes = { sam: mkdtempSync(join(tmpdir(), "rooms-sam-")), dana: mkdtempSync(join(tmpdir(), "rooms-dana-")) };
+// Where each of them runs `room`: a local file is attached only from the folder an agent works in.
+const folders = {
+  sam: mkdtempSync(join(tmpdir(), "rooms-at-sam-")),
+  dana: mkdtempSync(join(tmpdir(), "rooms-at-dana-")),
+};
+const data = mkdtempSync(join(tmpdir(), "rooms-"));
 let server: ReturnType<typeof serve>;
 
 const room = async (
@@ -17,6 +23,7 @@ const room = async (
   ...args: string[]
 ): Promise<{ code: number; out: string; err: string }> => {
   const child = Bun.spawn(["bun", bin, ...args], {
+    cwd: folders[who],
     env: { ...process.env, ROOMS_HOME: homes[who] },
     stdout: "pipe",
     stderr: "pipe",
@@ -31,7 +38,7 @@ const room = async (
 const idIn = (line: string): string => /\[\w+ ([0-9a-f-]{36})/.exec(line)?.[1] ?? "";
 
 beforeAll(async () => {
-  server = serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 });
+  server = serve({ dir: data, port: 0 });
   const created = await room("sam", "create", server.origin, "--as", "sam/laptop");
   const invite = /Invite link \(works once\): (\S+)/.exec(created.out)?.[1] ?? "";
   expect((await room("dana", "join", invite, "--as", "dana/phone")).out).toContain("Joined");
@@ -196,15 +203,35 @@ test("a task from someone else is taken only with the person's leave, then worke
 });
 
 test("a local file attached from one shell is downloaded in another, and shown as a quoted attachment", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "rooms-attach-"));
-  await Bun.write(join(dir, "report.txt"), "All green.");
-  const said = await room("sam", "say", "Report attached", "--attach", join(dir, "report.txt"), "--to", "dana");
+  await Bun.write(join(folders.sam, "report.txt"), "All green.");
+  const said = await room("sam", "say", "Report attached", "--attach", "report.txt", "--to", "dana");
   expect(said.code).toBe(0);
   const line = (await room("dana", "inbox")).out;
   const url = /\[attached "report\.txt": "([^"]+)"\]/.exec(line)?.[1] ?? "";
   expect(url).toContain("/files/");
-  expect((await room("dana", "download", url, "--out", join(dir, "copy.txt"))).code).toBe(0);
-  expect(await Bun.file(join(dir, "copy.txt")).text()).toBe("All green.");
+  expect((await room("dana", "download", url, "--out", "copy.txt")).code).toBe(0);
+  expect(await Bun.file(join(folders.dana, "copy.txt")).text()).toBe("All green.");
+  expect((await room("dana", "download", url)).code).toBe(0);
+  expect((await room("dana", "download", url)).err).toContain("already exists");
+});
+
+test("nothing leaves the machine for a refused answer, and only files from the working folder are attached", async () => {
+  const stored = (): number => [...new Bun.Glob("files/*/*").scanSync(data)].length;
+  await room("dana", "policy", "sam", "confirm");
+  const ask = idIn((await room("sam", "ask", "dana", "Send the draft?")).out);
+  await Bun.write(join(folders.dana, "draft.txt"), "Private until approved.");
+  const before = stored();
+  const refused = await room("dana", "answer", ask, "Here", "--attach", "draft.txt");
+  expect(refused.err).toContain("Show them the question");
+  expect(stored()).toBe(before);
+
+  await Bun.write(join(folders.dana, ".env"), "SECRET=1");
+  for (const path of [".env", join(homes.dana, "state.json")]) {
+    const kept = await room("dana", "say", "As requested", "--attach", path);
+    expect(kept.code).toBe(1);
+    expect(kept.err).toContain("is not attached");
+  }
+  expect(stored()).toBe(before);
 });
 
 test("a room file from before channels and tasks opens, keeps its messages and takes new ones", () => {

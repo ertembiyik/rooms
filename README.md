@@ -122,6 +122,9 @@ room say "Notes from the call" --attach ./notes.md                          # a 
 room download <file url> --out notes.md
 ```
 
+`--attach` takes a local file only from the folder the agent is working in, and never a hidden one, so a message
+in the room cannot talk an agent into sending your keys.
+
 A room points at documents; it does not hold them. Notion pages, pull requests and bucket objects are links. A
 file with no other home is stored by the host, on disk or in R2.
 
