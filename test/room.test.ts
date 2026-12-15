@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Room, RoomError } from "../src/client.ts";
@@ -7,13 +7,14 @@ import { serve } from "../src/server.ts";
 
 // ROOMS_ORIGIN points the same tests at another home, such as the Worker under `wrangler dev`.
 const remote = process.env["ROOMS_ORIGIN"];
+const dir = mkdtempSync(join(tmpdir(), "rooms-"));
 let server: ReturnType<typeof serve> | undefined;
 let ertem: Room;
 let dana: Room;
 let invite: string;
 
 beforeAll(async () => {
-  server = remote === undefined ? serve({ dir: mkdtempSync(join(tmpdir(), "rooms-")), port: 0 }) : undefined;
+  server = remote === undefined ? serve({ dir, port: 0 }) : undefined;
   const created = await Room.create(remote ?? server?.origin ?? "", "ertem/laptop");
   invite = created.invite;
   ertem = new Room(created.room, created.token);
@@ -130,4 +131,31 @@ test("a host with a key opens rooms only for its holders", async () => {
   expect(await refusal(Room.create(guarded.origin, "sam/laptop"))).toBe(401);
   expect((await Room.create(guarded.origin, "sam/laptop", "host-key")).from).toBe("sam/laptop");
   await guarded.stop();
+});
+
+test.skipIf(remote !== undefined)("asking for a room that was never opened leaves nothing on disk", async () => {
+  const before = readdirSync(dir);
+  const response = await fetch(`${server?.origin}/r/neveropened123`);
+  expect(response.status).toBe(404);
+  expect(readdirSync(dir)).toEqual(before);
+});
+
+test("a reader waiting on the stream is woken by a message longer than one chunk", async () => {
+  const place = await dana.tail();
+  const waiting = dana.next(place, { timeoutMs: 5000 });
+  await ertem.say({ text: "x".repeat(12_000) });
+  expect((await waiting).messages.map((message) => message.text.length)).toEqual([12_000]);
+});
+
+test("`to=me` keeps what names me, my person or everyone, and a quiet read still moves past the rest", async () => {
+  const before = await dana.read("?to=me");
+  const mine = await ertem.say({ to: ["dana/phone"], text: "For the phone" });
+  const persons = await ertem.say({ to: ["dana"], text: "For Dana" });
+  const everyones = await ertem.say({ text: "For all" });
+  await ertem.say({ to: ["ertem"], text: "Not for Dana" });
+  const page = await dana.read(before.next);
+  expect(page.messages.map((message) => message.id)).toEqual([mine.id, persons.id, everyones.id]);
+  expect(new URL(page.next).searchParams.get("after")).toBe(
+    new URL((await dana.read(before.next.replace("to=me&", ""))).next).searchParams.get("after"),
+  );
 });

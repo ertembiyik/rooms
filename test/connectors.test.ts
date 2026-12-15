@@ -142,5 +142,29 @@ test("a room in one SQLite file is shared by everything that opens the file", ()
   const id = crypto.randomUUID();
   expect(first.post("sam/laptop", id, { kind: "say", text: "On disk" }).ok).toBe(true);
   const page = fileHome(path).read();
-  expect(page.ok && page.value.messages.map((message) => message.text)).toEqual(["On disk"]);
+  expect(page.ok && page.value.messages.map((message) => message.json)).toEqual([expect.stringContaining("On disk")]);
+});
+
+test("a message with deeply nested extra fields is stored, addressed and survives reopening the file", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "rooms-deep-")), "room.sqlite");
+  const first = fileHome(path);
+  first.open("sam/laptop");
+  const deep = JSON.parse(`${"[".repeat(1100)}${"]".repeat(1100)}`);
+  const posted = first.post("sam/laptop", crypto.randomUUID(), {
+    kind: "say",
+    to: ["dana", "dana"],
+    text: "Deep",
+    deep,
+  });
+  expect(posted.ok).toBe(true);
+  const page = fileHome(path).read({ to: "dana/phone" });
+  expect(page.ok && page.value.messages).toHaveLength(1);
+});
+
+test("joining a second room does not overwrite the first one's saved token", async () => {
+  const again = await room("sam", "create", server.origin, "--as", "sam/laptop");
+  expect(again.code).toBe(1);
+  expect(again.err).toContain("--alias");
+  expect((await room("sam", "members")).out).toContain("dana/phone");
+  expect((await room("sam", "create", server.origin, "--as", "sam/laptop", "--alias", "other")).code).toBe(0);
 });

@@ -13,7 +13,8 @@ bun run room -- <args>      # the CLI from source
 bun fmt                     # format
 bun run build               # standalone binaries in dist/
 bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
-bunx wrangler dev --port 8788 && ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts   # same tests against the Worker
+bunx wrangler dev --port 8788                                        # the Worker, in one terminal
+ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts        # the same tests against it, in another
 ```
 
 Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.

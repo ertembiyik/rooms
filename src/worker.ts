@@ -1,10 +1,13 @@
-import type { SqlValue } from "./home.ts";
+import type { SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 // The few parts of the Workers runtime this file touches, so the rest of the code needs no Workers types.
 interface ObjectState {
-  storage: { sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): unknown[] } } };
+  storage: {
+    sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): SqlRow[] } };
+    transactionSync<T>(work: () => T): T;
+  };
 }
 interface Env {
   /** Secret. When set, only its holders may open rooms on this deployment. */
@@ -16,19 +19,26 @@ const OPENING = "x-rooms-opening";
 
 /** One room: its SQLite storage is the home, and requests waiting for news wait inside this object. */
 export class RoomObject {
-  readonly #home: Home;
+  readonly #sql: ObjectState["storage"]["sql"];
+  readonly #state: ObjectState;
+  #home: Home | undefined;
 
   constructor(state: ObjectState) {
-    const { sql } = state.storage;
-    this.#home = new Home({
-      run: (query, ...params) => void sql.exec(query, ...params),
-      all: (query, ...params) => sql.exec(query, ...params).toArray(),
-    });
+    this.#state = state;
+    this.#sql = state.storage.sql;
   }
 
   fetch(request: Request): Promise<Response> | Response {
     const url = new URL(request.url);
     const id = url.pathname.split("/")[2] ?? "";
+    // A room that was never opened is not given storage just because someone asked for its URL.
+    const opened = this.#sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'members'").toArray().length > 0;
+    if (!opened && !request.headers.has(OPENING)) return noSuchRoom();
+    this.#home ??= new Home({
+      run: (query, ...params) => void this.#sql.exec(query, ...params),
+      all: (query, ...params) => this.#sql.exec(query, ...params).toArray(),
+      transaction: (work) => this.#state.storage.transactionSync(work),
+    });
     if (!this.#home.exists && !request.headers.has(OPENING)) return noSuchRoom();
     return handleRoom(request, this.#home, `${url.origin}/r/${id}`);
   }
@@ -37,11 +47,12 @@ export class RoomObject {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const [, prefix, id = newRoomId()] = url.pathname.split("/");
+    const opening = request.method === "POST" && url.pathname === "/r";
+    const [, prefix, id = opening ? newRoomId() : ""] = url.pathname.split("/");
     // Only this Worker may say a room is being opened.
     if (prefix !== "r" || !ROOM_ID.test(id) || request.headers.has(OPENING)) return noSuchRoom();
     const room = env.ROOMS.get(env.ROOMS.idFromName(id));
-    if (request.method === "POST" && url.pathname === "/r") {
+    if (opening) {
       const refused = mayOpen(request, env.ROOMS_KEY);
       if (refused) return refused;
       return room.fetch(

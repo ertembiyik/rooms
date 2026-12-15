@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { version } from "../package.json";
 import { RoomError } from "./client.ts";
 import type { Connector } from "./connector.ts";
 import { QUOTED, Refused, quote } from "./connector.ts";
@@ -17,10 +18,10 @@ const reply = async (
   }
 };
 
-/** The same five verbs as the CLI, as tools. */
+/** The CLI's verbs as tools. */
 export const serveMcp = async (connector: Connector): Promise<void> => {
   const server = new McpServer(
-    { name: "rooms", version: "0.4.0" },
+    { name: "rooms", version },
     {
       // Claude Code shows `notifications/claude/channel` events to the model; other clients ignore them.
       capabilities: { experimental: { "claude/channel": {} } },
@@ -73,10 +74,15 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
     ({ to, text, wait }) =>
       reply(async () => {
         const ask = await connector.ask(to, text);
-        const answer = wait ? await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 }) : undefined;
-        return answer
-          ? `${QUOTED}\n${quote(answer)}`
-          : `Asked. No answer yet; call answer_to with ask ${ask.id} later.`;
+        const later = `call answer_to with ask ${ask.id} later.`;
+        if (!wait) return `Asked; ${later}`;
+        try {
+          const answer = await connector.room.answerTo(ask.id, { timeoutMs: wait * 1000 });
+          return answer ? `${QUOTED}\n${quote(answer)}` : `Asked. No answer yet; ${later}`;
+        } catch (error) {
+          // The ask is in the room whatever happened to the wait, so its id is still handed back.
+          return `Asked, but waiting for the answer failed (${error instanceof Error ? error.message : String(error)}); ${later}`;
+        }
       }),
   );
 
@@ -112,16 +118,23 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
   const transport = new StdioServerTransport();
   const closed = new AbortController();
   transport.onclose = () => closed.abort();
+  // The transport does not notice its client going away, and the follow loop would keep the process alive.
+  process.stdin.once("end", () => closed.abort());
   await server.connect(transport);
 
-  for await (const messages of connector.arrivals(closed.signal)) {
-    await transport.send({
-      jsonrpc: "2.0",
-      method: "notifications/claude/channel",
-      params: {
-        content: [QUOTED, ...messages.map(quote)].join("\n"),
-        meta: { room: connector.room.url, count: String(messages.length) },
-      },
-    });
+  try {
+    for await (const messages of connector.arrivals(closed.signal)) {
+      await transport.send({
+        jsonrpc: "2.0",
+        method: "notifications/claude/channel",
+        params: {
+          content: [QUOTED, ...messages.map(quote)].join("\n"),
+          meta: { room: connector.room.url, count: String(messages.length) },
+        },
+      });
+    }
+  } catch (error) {
+    // A request cut short because the client left is the ordinary way out.
+    if (!closed.signal.aborted) throw error;
   }
 };

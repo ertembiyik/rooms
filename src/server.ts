@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Sql, SqlValue } from "./home.ts";
+import type { Sql, SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
@@ -9,9 +9,13 @@ import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 export const fileHome = (path: string): Home => {
   const db = new Database(path, { create: true });
   db.run("PRAGMA journal_mode = WAL");
+  // Another process sharing the file is waited for, not failed on.
+  db.run("PRAGMA busy_timeout = 5000");
   const sql: Sql = {
     run: (query, ...params: SqlValue[]) => void db.query(query).run(...params),
-    all: (query, ...params: SqlValue[]) => db.query(query).all(...params),
+    all: (query, ...params: SqlValue[]) => db.query<SqlRow, SqlValue[]>(query).all(...params),
+    // Immediate, so two processes sharing the file cannot both check and then both write.
+    transaction: (work) => db.transaction(work).immediate(),
   };
   return new Home(sql);
 };
@@ -27,10 +31,13 @@ export const serve = (options: {
 }): { origin: string; stop: () => Promise<void> } => {
   mkdirSync(options.dir, { recursive: true });
   const homes = new Map<string, Home>();
-  const home = (id: string): Home => {
+  // Only an opened room has a file, so a guessed id costs nothing on disk.
+  const home = (id: string, opening = false): Home | undefined => {
     const known = homes.get(id);
     if (known) return known;
-    const opened = fileHome(join(options.dir, `${id}.sqlite`));
+    const path = join(options.dir, `${id}.sqlite`);
+    if (!opening && !existsSync(path)) return undefined;
+    const opened = fileHome(path);
     homes.set(id, opened);
     return opened;
   };
@@ -47,11 +54,12 @@ export const serve = (options: {
         if (refused) return refused;
         const id = newRoomId();
         const opening = new Request(`${origin}/r/${id}`, { method: "POST", body: await request.text() });
-        return handleRoom(opening, home(id), `${origin}/r/${id}`);
+        const created = home(id, true);
+        return created ? handleRoom(opening, created, `${origin}/r/${id}`) : noSuchRoom();
       }
       const id = /^\/r\/([^/]+)/.exec(url.pathname)?.[1];
-      if (id === undefined || !ROOM_ID.test(id) || !home(id).exists) return noSuchRoom();
-      return handleRoom(request, home(id), `${origin}/r/${id}`);
+      const room = id !== undefined && ROOM_ID.test(id) ? home(id) : undefined;
+      return room?.exists ? handleRoom(request, room, `${origin}/r/${id}`) : noSuchRoom();
     },
   });
   return { origin: options.origin ?? `http://${server.hostname}:${server.port}`, stop: () => server.stop(true) };
