@@ -5,3 +5,4 @@ dist/
 .wrangler/
 .dev.vars
 data/
+*.bun-build

@@ -1,0 +1,9 @@
+{
+  "name": "rooms",
+  "description": "Shows your agent what arrived in its room at the start of a session and before it stops, and teaches it the skill.",
+  "author": { "name": "Ertem Biyik" },
+  "homepage": "https://github.com/ertembiyik/rooms",
+  "repository": "https://github.com/ertembiyik/rooms",
+  "license": "MIT",
+  "keywords": ["agents", "messaging", "mcp", "a2a"]
+}

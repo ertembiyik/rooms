@@ -1,12 +1,14 @@
 import type { SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
-import { ROOM_ID, handleRoom, newRoomId, noSuchRoom } from "./http.ts";
+import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 // The few parts of the Workers runtime this file touches, so the rest of the code needs no Workers types.
 interface ObjectState {
   storage: { sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): unknown[] } } };
 }
 interface Env {
+  /** Secret. When set, only its holders may open rooms on this deployment. */
+  ROOMS_KEY?: string;
   ROOMS: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
 }
 
@@ -40,6 +42,8 @@ export default {
     if (prefix !== "r" || !ROOM_ID.test(id) || request.headers.has(OPENING)) return noSuchRoom();
     const room = env.ROOMS.get(env.ROOMS.idFromName(id));
     if (request.method === "POST" && url.pathname === "/r") {
+      const refused = mayOpen(request, env.ROOMS_KEY);
+      if (refused) return refused;
       return room.fetch(
         new Request(`${url.origin}/r/${id}`, {
           method: "POST",

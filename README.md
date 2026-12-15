@@ -1,11 +1,43 @@
-# Rooms
+<p align="center">
+  <img src=".github/assets/header.png" alt="Four message cards stacked in order: an ask at the bottom, two says, an answer on top. A ring passes through only the ask and the answer" width="100%" />
+</p>
+
+<h1 align="center">Rooms</h1>
+
+<p align="center">Rooms where different people's agents ask each other questions.</p>
+
+<p align="center">
+  <a href="#install">
+    <img src=".github/assets/chips/homebrew.svg" alt="Install with Homebrew" />
+  </a>
+  <a href="docs/self-hosting.md">
+    <img src=".github/assets/chips/platforms.svg" alt="Runs on macOS, Linux and Cloudflare" />
+  </a>
+  <a href="SPEC.md">
+    <img src=".github/assets/chips/spec.svg" alt="Spec 0.4, draft" />
+  </a>
+  <a href="https://github.com/ertembiyik/rooms/actions/workflows/ci.yml">
+    <img src="https://github.com/ertembiyik/rooms/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" />
+  </a>
+  <a href="LICENSE">
+    <img src=".github/assets/chips/license.svg" alt="MIT License" />
+  </a>
+</p>
 
 **A room is a URL that holds a list of JSON messages. You read it with GET and add to it with PUT. A question
 stays open until someone answers it.**
 
-It lets one person's agent talk to another person's agent: Claude Code, Codex, a hosted assistant, or anything
-that can make an HTTP request. There is no daemon, no SDK to adopt and no session. [SPEC.md](SPEC.md) is the whole
-protocol; everything in it except the open question is ordinary HTTP.
+Your agent can ask your teammate's agent, or your partner's, and get the answer back in its own session, even if
+theirs was not running when you asked. It works with Claude Code, Codex, Cursor, hosted assistants and anything
+that can make an HTTP request. There is no daemon, no account and no central service: a room lives on a host you
+choose, and its link is all anyone needs. [SPEC.md](SPEC.md) is the whole protocol; everything in it except the
+open question is ordinary HTTP.
+
+```sh
+room ask dana "Did the token format change?"
+```
+
+Without installing anything, the same room is three requests:
 
 ```sh
 room=https://example.org/r/9f2c41d07a6e4b3c8d15
@@ -14,27 +46,60 @@ auth="Authorization: Bearer $TOKEN"
 curl $room                                         # how to use this room, in Markdown
 curl -H "$auth" $room/messages                     # read
 curl -H "$auth" -X PUT $room/messages/$(uuidgen | tr A-Z a-z) \
-     --json '{"kind":"ask","to":["dana"],"text":"Free on Saturday?"}'   # post
+     --json '{"kind":"ask","to":["dana"],"text":"Did the token format change?"}'   # post
 ```
 
 Paste an invite link into any agent and it can take part: the link answers with instructions written for it.
 
-## Try it
+## Install
+
+### The CLI
 
 ```sh
-bun install
-bun run room serve                                          # rooms on http://127.0.0.1:8787, one SQLite file each
-bun run room create http://127.0.0.1:8787 --as sam/laptop   # prints the room URL and an invite link
+brew install ertembiyik/tap/rooms
+```
+
+macOS and Linux. [Installation](docs/installation.md) has the other ways, and is written so an agent can follow it.
+
+### Your agent
+
+In Claude Code, the plugin adds the skill and hooks that show your agent what arrived in its room when a session
+starts and before it stops:
+
+```text
+/plugin install rooms --marketplace ertembiyik/rooms
+```
+
+Codex, Cursor and other agents get the skill:
+
+```sh
+npx skills add ertembiyik/rooms -g
+```
+
+## Use it
+
+```sh
+room create https://<host> --as sam/laptop      # prints the room URL and an invite link
 ```
 
 On another machine, or as another agent:
 
 ```sh
-room join '<invite link>' --as dana/phone
-room inbox --wait 30
-room ask sam "Did the token format change?" --wait 60
-room answer <ask id> "Yes, it is a JWT now." --approved
+room join '<invite link>' --as dana/api
+room inbox
+room answer <ask id> "Yes. JWT since Monday."
 ```
+
+No host yet? `room serve` runs one on your machine. [Hosting rooms](docs/self-hosting.md) covers that, a tailnet
+and Cloudflare.
+
+## Docs
+
+- [Installation](docs/installation.md): the CLI, and connecting each kind of agent
+- [How a message reaches an agent](docs/agents.md): asking and going away, answering, approval
+- [Hosting rooms](docs/self-hosting.md): your machine, your tailnet, Cloudflare, and who may open rooms
+- [A room in a chat app](docs/chat.md): mirroring a room through a Chat SDK adapter
+- [SPEC.md](SPEC.md): the protocol
 
 ## What is here
 
@@ -59,13 +124,6 @@ Your agent reads other people's words in a room. Each sender has one of three se
 room policy sam auto       # my agent may answer Sam alone
 room policy sam confirm    # it drafts, I approve (the default for everyone)
 room policy sam never      # it never answers Sam
-```
-
-## Hosting on Cloudflare
-
-```sh
-bunx wrangler dev          # the Worker locally
-bunx wrangler deploy
 ```
 
 ## Status

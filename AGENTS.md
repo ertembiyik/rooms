@@ -11,6 +11,8 @@ bun install                 # also wires the git hooks (husky)
 bun run verify              # format check, types, lint, tests; the pre-push hook runs it
 bun run room -- <args>      # the CLI from source
 bun fmt                     # format
+bun run build               # standalone binaries in dist/
+bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
 bunx wrangler dev --port 8788 && ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts   # same tests against the Worker
 ```
 
@@ -49,3 +51,9 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
   instead of importing Workers types.
 - **Agents test the description, not the spec.** Two models joining from the link alone both had to guess how `to`
   matches names and what a timed-out wait returns; both are now stated there.
+
+## Releases
+
+A tag `vX.Y.Z` that matches `package.json` runs `.github/workflows/release.yml`: verify, the four binaries,
+checksums, a GitHub Release, then the Homebrew formula pushed to the tap with the tap's deploy key. Never publish
+from a local machine, and never move or delete a release tag.

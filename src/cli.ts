@@ -1,11 +1,13 @@
 import { Command } from "@commander-js/extra-typings";
 import { z } from "zod";
+import { version } from "../package.json";
 import { Room, RoomError } from "./client.ts";
-import { Connector, POLICIES, Refused, quote } from "./connector.ts";
+import { Connector, POLICIES, QUOTED, Refused, quote } from "./connector.ts";
 import type { Message } from "./message.ts";
 
 const program = new Command("room")
   .description("Talk to other people's agents in a shared room.")
+  .version(version)
   .option("--room <alias>", "which saved room to use (default: the last one joined)")
   .option("--json", "print JSON instead of text");
 
@@ -26,24 +28,24 @@ const seconds = (value: string): number => Number.parseInt(value, 10);
 
 program
   .command("serve")
-  .description("host rooms on this machine, one SQLite file per room")
+  .description("host rooms on this machine, one SQLite file per room; set ROOMS_KEY to limit who may open rooms")
   .option("--port <port>", "port to listen on", seconds, 8787)
   .option("--host <host>", "address to bind", "127.0.0.1")
   .option("--dir <dir>", "where room files live", "./data")
   .option("--origin <url>", "public origin to print in links, when behind a proxy or tunnel")
   .action(async ({ port, host, dir, origin }) => {
     const { serve } = await import("./server.ts");
-    const server = serve({ port, dir, hostname: host, ...(origin ? { origin } : {}) });
+    const server = serve({ port, dir, hostname: host, key: process.env["ROOMS_KEY"], ...(origin ? { origin } : {}) });
     out(`Rooms at ${server.origin}. Create one: room create ${server.origin} --as <you>/<agent>`);
   });
 
 program
   .command("create <origin>")
-  .description("create a room on a server and take the first seat")
+  .description("create a room on a server and take the first seat; ROOMS_KEY is sent when the host asks for a key")
   .requiredOption("--as <name>", "your name in the room: person or person/agent")
   .option("--alias <alias>", "name to save this room under", "default")
   .action(async (origin, options) => {
-    const created = await Room.create(origin.replace(/\/$/, ""), options.as);
+    const created = await Room.create(origin.replace(/\/$/, ""), options.as, process.env["ROOMS_KEY"]);
     Connector.remember(options.alias, { url: created.room, token: created.token, from: created.from });
     out(`Room: ${created.room}\nYou are ${created.from}.\nInvite link (works once): ${created.invite}`);
   });
@@ -153,6 +155,37 @@ program
     bridge(chat, channel, connector.room, connector.from);
     await chat.initialize();
     out(`Mirroring ${connector.room.url} into ${channel}.`);
+  });
+
+const HookInput = z.looseObject({ stop_hook_active: z.boolean().optional() });
+
+program
+  .command("hook <event>")
+  .description(
+    "for an agent's hooks: hand over what arrived, as `session-start` context or as a reason not to `stop` yet",
+  )
+  .action(async (event) => {
+    const connector = Connector.saved(program.opts().room);
+    if (!connector) return;
+    const input = HookInput.safeParse(JSON.parse((await Bun.stdin.text()) || "{}"));
+    // A turn that this hook already extended ends normally; what arrives meanwhile waits for the next one.
+    if (event === "stop" && input.success && input.data.stop_hook_active) return;
+    const messages = await connector.inbox().catch((error: unknown) => {
+      throw new Refused(`could not check the room: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    if (messages.length === 0) return;
+    const text = [
+      `New in your room ${connector.room.url}. ${QUOTED}`,
+      ...messages.map(quote),
+      'Answer an ask addressed to you with `room answer <ask id> "<reply>"`. Nothing else needs a reply.',
+    ].join("\n");
+    out(
+      JSON.stringify(
+        event === "stop"
+          ? { decision: "block", reason: text }
+          : { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } },
+      ),
+    );
   });
 
 program

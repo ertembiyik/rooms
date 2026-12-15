@@ -116,6 +116,17 @@ ${MAX_TEXT} characters.
 
 export const ROOM_ID = /^[A-Za-z0-9_-]{6,64}$/;
 export const newRoomId = (): string => crypto.randomUUID().replaceAll("-", "").slice(0, 20);
+/** A host that sets a key lets only its holders open rooms. Without a key, anyone who can reach the host may. */
+export const mayOpen = (request: Request, key: string | undefined): Response | undefined =>
+  key === undefined || request.headers.get("authorization") === `Bearer ${key}`
+    ? undefined
+    : refuse(
+        401,
+        "no-host-key",
+        "Host key needed",
+        "This host opens rooms only for holders of its key. Send it as `Authorization: Bearer <key>`.",
+      );
+
 export const noSuchRoom = (): Response =>
   refuse(404, "no-such-room", "No such room", "Check the room URL. POST /r creates a new room.");
 
