@@ -1,5 +1,5 @@
 // Renders the README's header and chips from scripts/art/*.html with headless Chrome: `bun scripts/art.ts`.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -7,13 +7,6 @@ import { z } from "zod";
 const Chips = z.array(z.object({ file: z.string(), svg: z.string() }));
 const unescape = (text: string) =>
   text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&amp;", "&");
-
-// Apple's license lets the bezel be drawn into mock-ups, not redistributed, so it stays out of git.
-if (!existsSync("scripts/art/bezel.png")) {
-  throw new Error(
-    "scripts/art/bezel.png is missing: copy 'MacBook Pro M5 14-inch Space Black.png' from Bezel-MacBook-Pro-M5.dmg on developer.apple.com/design/resources",
-  );
-}
 
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const work = mkdtempSync(join(tmpdir(), "rooms-art-"));
@@ -38,7 +31,9 @@ function shoot(html: string, out: string, width: number, height: number, scale: 
 }
 
 try {
-  shoot(resolve("scripts/art/header.html"), ".github/assets/header.png", 1600, 976, 1.5, false);
+  const header = resolve("scripts/art/header.html");
+  shoot(header, ".github/assets/header-light.png", 1600, 800, 1.5, false);
+  shoot(`${header}?dark`, ".github/assets/header-dark.png", 1600, 800, 1.5, false);
   const dumped = Bun.spawnSync(
     [
       CHROME,

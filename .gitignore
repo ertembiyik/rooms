@@ -5,5 +5,4 @@ dist/
 .wrangler/
 .dev.vars
 data/
-scripts/art/bezel.png
 *.bun-build

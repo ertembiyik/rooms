@@ -12,7 +12,7 @@ bun run verify              # format check, types, lint, tests; the pre-push hoo
 bun run room -- <args>      # the CLI from source
 bun fmt                     # format
 bun run build               # standalone binaries in dist/
-bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome and Apple's bezel)
+bun run art                 # re-render the header and chips from scripts/art/*.html (needs Chrome)
 bunx wrangler dev --port 8788 && ROOMS_ORIGIN=http://127.0.0.1:8788 bun test test/room.test.ts   # same tests against the Worker
 ```
 

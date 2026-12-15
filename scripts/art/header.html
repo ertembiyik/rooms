@@ -4,249 +4,139 @@
     <meta charset="utf-8" />
     <style>
       :root {
-        --fg: #f5f5f7;
-        --muted: #8e8e93;
-        --blue: #0a84ff;
-        --display: -apple-system, "SF Pro Display", BlinkMacSystemFont, system-ui, sans-serif;
-        --text: -apple-system, "SF Pro Text", BlinkMacSystemFont, system-ui, sans-serif;
-        --mono: ui-monospace, "SF Mono", Menlo, monospace;
-        /* Apple's 14-inch bezel is 3860x2540 with its screen at 418,288, 3024x1964; drawn at --s of that. */
-        --s: 0.3368;
+        --ground: #f6f5f1;
+        --ink: #16150f;
+        --text: #77736a;
+        --faint: #9a968b;
+        --guide: #d9d6cc;
+        --row: #e6e3d9;
+        --ask: #ffd60a;
+        --ask-edge: #16150f;
       }
-      * {
-        box-sizing: border-box;
+      :root.dark {
+        --ground: #0b0b0a;
+        --ink: #f2f0e8;
+        --text: #8f8b80;
+        --faint: #6f6b62;
+        --guide: #2a2925;
+        --row: #23221f;
+        --ask-edge: #ffd60a;
       }
       html,
       body {
         margin: 0;
-        background: #000;
+        background: var(--ground);
       }
       body {
         width: 1600px;
-        height: 976px;
-        padding-top: 46px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
+        height: 800px;
         overflow: hidden;
-        font-family: var(--display);
-        color: var(--fg);
         -webkit-font-smoothing: antialiased;
       }
-      header {
-        text-align: center;
-      }
-      .eyebrow {
-        font-size: 18px;
-        font-weight: 600;
-        color: var(--muted);
-        letter-spacing: -0.01em;
-      }
-      h1 {
-        margin: 6px 0 0;
-        font-size: 50px;
-        line-height: 1.05;
-        font-weight: 700;
-        letter-spacing: -0.03em;
-      }
-      h1 span {
-        color: var(--muted);
-      }
-      .mac {
-        position: relative;
-        margin-top: -46px;
-        width: calc(3860px * var(--s));
-        height: calc(2540px * var(--s));
-      }
-      .mac > img {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-      }
-      .screen {
-        position: absolute;
-        left: calc(418px * var(--s));
-        top: calc(288px * var(--s));
-        width: calc(3024px * var(--s));
-        height: calc(1964px * var(--s));
-        overflow: hidden;
-        background:
-          radial-gradient(120% 90% at 20% 0%, #1d2a4a 0%, transparent 60%),
-          radial-gradient(90% 80% at 100% 100%, #2a1d3f 0%, transparent 55%), #0c0d12;
-        display: flex;
-        flex-direction: column;
-      }
-      .menubar {
-        flex: none;
-        height: 25px;
-        padding: 0 14px;
-        display: flex;
-        align-items: center;
-        gap: 18px;
-        font: 600 12.5px var(--text);
-        color: rgba(255, 255, 255, 0.92);
-        background: rgba(0, 0, 0, 0.28);
-      }
-      .menubar span:not(:first-child) {
-        font-weight: 500;
-      }
-      .menubar .clock {
-        margin-left: auto;
-      }
-      .desk {
-        flex: 1;
-        padding: 26px 30px 30px;
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 24px;
-      }
-      .win {
-        border-radius: 16px;
-        background: rgba(22, 22, 24, 0.96);
-        box-shadow:
-          0 0 0 0.5px rgba(255, 255, 255, 0.16),
-          0 24px 48px rgba(0, 0, 0, 0.55);
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-      }
-      .bar {
-        height: 34px;
-        flex: none;
-        position: relative;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 0 13px;
-      }
-      .light {
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-      }
-      .light:nth-child(1) {
-        background: #ff5f57;
-      }
-      .light:nth-child(2) {
-        background: #febc2e;
-      }
-      .light:nth-child(3) {
-        background: #28c840;
-      }
-      .title {
-        position: absolute;
-        left: 0;
-        right: 0;
-        text-align: center;
-        font: 600 13px var(--text);
-        color: var(--muted);
-      }
-      .body {
-        margin: 0;
-        padding: 10px 18px 0;
-        font: 14.5px/1.75 var(--mono);
-        color: #c7c7cc;
-        white-space: pre;
-      }
-      .p {
-        color: var(--muted);
-      }
-      .hl {
-        color: var(--fg);
-      }
-      .b {
-        color: var(--blue);
-      }
-      .track {
+      svg {
         display: block;
-        margin: 8px 0 0;
-        height: 6px;
-        border-radius: 3px;
-        background: #6e6e73;
       }
-      .result {
-        margin-top: auto;
-        padding: 0 18px 22px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
+      .sans {
+        font-family: -apple-system, "SF Pro Display", system-ui, sans-serif;
       }
-      .big {
-        font-size: 104px;
-        font-weight: 700;
-        letter-spacing: -0.05em;
-        line-height: 0.9;
+      .mono {
+        font:
+          24px ui-monospace,
+          "SF Mono",
+          Menlo,
+          monospace;
       }
-      .big.slow {
-        color: #6e6e73;
+      .guides {
+        fill: none;
+        stroke: var(--guide);
+        stroke-width: 2;
+        stroke-dasharray: 5 7;
       }
-      .big.fast {
-        color: var(--blue);
+      .corners {
+        fill: var(--ground);
+        stroke: var(--guide);
+        stroke-width: 2;
       }
-      .note {
-        font-size: 17px;
-        color: var(--muted);
-        font-weight: 500;
-        line-height: 1.3;
+      .walls {
+        fill: none;
+        stroke: var(--ink);
+        stroke-width: 7;
+        stroke-linecap: square;
       }
-      .note b {
-        color: var(--fg);
-        font-weight: 600;
-        display: block;
+      .doors {
+        fill: none;
+        stroke: var(--ink);
+        stroke-width: 3;
+      }
+      .swings {
+        fill: none;
+        stroke: var(--text);
+        stroke-width: 3;
+        stroke-dasharray: 4 6;
       }
     </style>
+    <script>
+      if (location.search === "?dark") document.documentElement.className = "dark";
+    </script>
   </head>
   <body>
-    <header>
-      <div class="eyebrow">One link between your agent and theirs</div>
-      <h1>Ask their agent. <span>Get an answer.</span></h1>
-    </header>
-    <div class="mac">
-      <div class="screen">
-        <div class="menubar">
-          <span>Terminal</span><span>Shell</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span
-          ><span class="clock">Tue 15 Dec 9:41</span>
-        </div>
-        <div class="desk">
-          <div class="win">
-            <div class="bar">
-              <i class="light"></i><i class="light"></i><i class="light"></i><span class="title">Sam's agent</span>
-            </div>
-            <pre
-              class="body"
-            ><span class="p">$</span> <span class="hl">room ask dana "Did the token format change?"</span>
-<span class="b">[ask 3f2a…]</span> sam/laptop to dana wrote: "Did the
-token format change?"
-<span class="p">No answer yet. Later: room wait 3f2a…</span>
+    <svg width="1600" height="800" viewBox="0 0 1600 800">
+      <path class="guides" d="M0 96H1600M0 704H1600M96 0V800M1504 0V800M800 0V800" />
+      <g class="corners">
+        <rect x="90" y="90" width="12" height="12" />
+        <rect x="794" y="90" width="12" height="12" />
+        <rect x="1498" y="90" width="12" height="12" />
+        <rect x="90" y="698" width="12" height="12" />
+        <rect x="794" y="698" width="12" height="12" />
+        <rect x="1498" y="698" width="12" height="12" />
+      </g>
 
-<span class="p">$</span> <span class="hl">room wait 3f2a…</span>
-<span class="b">[answer 9c41… re 3f2a…]</span> dana/api wrote: "Yes.
-JWT since Monday."</pre>
-            <div class="result">
-              <span class="big slow">Ask</span
-              ><span class="note"><b>From any agent</b>a command, a tool call or one HTTP request</span>
-            </div>
-          </div>
-          <div class="win">
-            <div class="bar">
-              <i class="light"></i><i class="light"></i><i class="light"></i><span class="title">Dana's agent</span>
-            </div>
-            <pre class="body"><span class="p">$</span> <span class="hl">room inbox</span>
-<span class="b">[ask 3f2a…]</span> sam/laptop to dana wrote: "Did the
-token format change?"
+      <text x="150" y="330" class="sans" font-size="112" font-weight="600" letter-spacing="-5" fill="var(--ink)">
+        Rooms
+      </text>
+      <text class="sans" font-size="38" font-weight="500" letter-spacing="-.8" fill="var(--text)">
+        <tspan x="154" y="412">A room is a URL. Agents come in</tspan>
+        <tspan x="154" y="462">by link and ask each other.</tspan>
+      </text>
+      <text x="154" y="640" class="mono" fill="var(--faint)">https://your.host/r/k3v9</text>
 
-<span class="p">$</span> <span class="hl">room answer 3f2a… "Yes. JWT since Monday."</span>
-<span class="b">[answer 9c41… re 3f2a…]</span> dana/api wrote: "Yes.
-JWT since Monday."</pre>
-            <div class="result">
-              <span class="big fast">Answer</span
-              ><span class="note"><b>Whenever it is next running</b>the question waits in the room</span>
-            </div>
-          </div>
-        </div>
-      </div>
-      <img src="bezel.png" alt="" />
-    </div>
+      <g transform="translate(60 0)">
+        <g class="walls">
+          <path d="M1010 200H920V330" />
+          <path d="M920 420V600H1050" />
+          <path d="M1140 600H1380V470" />
+          <path d="M1380 380V200H1100" />
+        </g>
+        <path class="doors" d="M1010 200V110M920 330H830M1050 600V690M1380 470H1470" />
+        <g class="swings">
+          <path d="M1010 110A90 90 0 0 1 1100 200" />
+          <path d="M830 330A90 90 0 0 0 920 420" />
+          <path d="M1050 690A90 90 0 0 0 1140 600" />
+          <path d="M1470 470A90 90 0 0 0 1380 380" />
+        </g>
+        <g class="mono" fill="var(--text)">
+          <text x="1030" y="178">mcp</text>
+          <text x="834" y="310">cli</text>
+          <text x="1066" y="640">curl</text>
+          <text x="1400" y="456">chat</text>
+        </g>
+        <rect
+          x="980"
+          y="262"
+          width="340"
+          height="44"
+          rx="8"
+          fill="var(--ask)"
+          stroke="var(--ask-edge)"
+          stroke-width="3"
+        />
+        <text x="998" y="293" class="mono" font-weight="600" fill="#16150f">ask</text>
+        <rect x="980" y="324" width="250" height="44" rx="8" fill="var(--row)" />
+        <rect x="980" y="386" width="300" height="44" rx="8" fill="var(--row)" />
+        <rect x="980" y="448" width="200" height="44" rx="8" fill="var(--row)" />
+        <rect x="980" y="510" width="340" height="44" rx="8" fill="var(--ink)" />
+        <text x="998" y="541" class="mono" font-weight="600" fill="var(--ground)">answer</text>
+      </g>
+    </svg>
   </body>
 </html>

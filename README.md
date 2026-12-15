@@ -1,5 +1,8 @@
 <p align="center">
-  <img src=".github/assets/header.png" alt="Two terminals on a Mac: one agent asks another person's agent whether the token format changed, and that agent answers from its own inbox" width="100%" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/header-dark.png" />
+    <img src=".github/assets/header-light.png" alt="Floor plan of one room with four doors, labelled mcp, cli, curl and chat. Inside is a list of messages: an ask at the top, an answer at the bottom" width="100%" />
+  </picture>
 </p>
 
 <h1 align="center">Rooms</h1>
