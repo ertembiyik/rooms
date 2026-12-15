@@ -112,7 +112,7 @@ export class Connector {
     let page = await this.room.next(seat.next ?? "?to=me", { timeoutMs: (options.wait ?? 0) * 1000 });
     // A page of only this member's own messages is not the end of what is new.
     while (page.messages.length > 0 && theirs(page).length === 0) page = await this.room.read(page.next);
-    this.#update({ next: page.next });
+    if (page.next !== seat.next) this.#update({ next: page.next });
     return theirs(page);
   }
 
@@ -171,6 +171,8 @@ export class Connector {
 
   #update(change: Partial<Seat>): void {
     const state = load();
-    save({ ...state, rooms: { ...state.rooms, [this.#alias]: { ...this.#seat(), ...change } } });
+    const seat = state.rooms[this.#alias];
+    if (!seat) throw new Refused(`The room \`${this.#alias}\` was removed from this machine.`);
+    save({ ...state, rooms: { ...state.rooms, [this.#alias]: { ...seat, ...change } } });
   }
 }

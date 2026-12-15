@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Sql, SqlValue } from "./home.ts";
+import type { Sql, SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
@@ -11,7 +11,7 @@ export const fileHome = (path: string): Home => {
   db.run("PRAGMA journal_mode = WAL");
   const sql: Sql = {
     run: (query, ...params: SqlValue[]) => void db.query(query).run(...params),
-    all: (query, ...params: SqlValue[]) => db.query(query).all(...params),
+    all: (query, ...params: SqlValue[]) => db.query<SqlRow, SqlValue[]>(query).all(...params),
   };
   return new Home(sql);
 };

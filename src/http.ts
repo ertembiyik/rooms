@@ -254,7 +254,7 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
         }
         if (request.signal.aborted) return controller.close();
         for (const message of page.messages)
-          controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${JSON.stringify(message)}\n\n`));
+          controller.enqueue(encoder.encode(`id: ${message.id}\ndata: ${message.json}\n\n`));
         const rest = home.read({ ...filters, after: page.cursor });
         page = rest.ok ? rest.value : { messages: [], cursor: page.cursor };
       },
@@ -267,8 +267,11 @@ const messages = async (request: Request, url: URL, home: Home, room: string, me
   const next = new URL(`${room}/messages`);
   for (const key of ["open", "re", "to"]) if (param(key) !== undefined) next.searchParams.set(key, param(key) ?? "");
   next.searchParams.set("after", page.cursor);
-  return json(200, page.messages, {
-    link: `<${next.href}>; rel="next"`,
-    ...(wait > 0 ? { "preference-applied": "wait" } : {}),
+  return new Response(`[${page.messages.map((message) => message.json).join(",")}]`, {
+    headers: {
+      "content-type": "application/json",
+      link: `<${next.href}>; rel="next"`,
+      ...(wait > 0 ? { "preference-applied": "wait" } : {}),
+    },
   });
 };

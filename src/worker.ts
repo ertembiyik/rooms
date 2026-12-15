@@ -1,10 +1,10 @@
-import type { SqlValue } from "./home.ts";
+import type { SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 // The few parts of the Workers runtime this file touches, so the rest of the code needs no Workers types.
 interface ObjectState {
-  storage: { sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): unknown[] } } };
+  storage: { sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): SqlRow[] } } };
 }
 interface Env {
   /** Secret. When set, only its holders may open rooms on this deployment. */

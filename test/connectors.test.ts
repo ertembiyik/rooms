@@ -142,7 +142,7 @@ test("a room in one SQLite file is shared by everything that opens the file", ()
   const id = crypto.randomUUID();
   expect(first.post("sam/laptop", id, { kind: "say", text: "On disk" }).ok).toBe(true);
   const page = fileHome(path).read();
-  expect(page.ok && page.value.messages.map((message) => message.text)).toEqual(["On disk"]);
+  expect(page.ok && page.value.messages.map((message) => message.json)).toEqual([expect.stringContaining("On disk")]);
 });
 
 test("joining a second room does not overwrite the first one's saved token", async () => {

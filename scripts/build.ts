@@ -21,6 +21,7 @@ for (const { name, target } of builds) {
       "build",
       "--compile",
       "--minify",
+      "--bytecode",
       ...(target ? [`--target=${target}`] : []),
       "src/bin.ts",
       "--outfile",

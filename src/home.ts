@@ -3,11 +3,12 @@ import { z } from "zod";
 import { Draft, Message, Name, isFor, person, stable } from "./message.ts";
 
 export type SqlValue = string | number | null;
+export type SqlRow = Record<string, SqlValue>;
 
 /** The whole storage contract: a home is anything that can run these two calls on SQLite. */
 export interface Sql {
   run(query: string, ...params: SqlValue[]): void;
-  all(query: string, ...params: SqlValue[]): unknown[];
+  all(query: string, ...params: SqlValue[]): SqlRow[];
 }
 
 export interface Problem {
@@ -26,8 +27,10 @@ const fail = (status: Problem["status"], type: string, title: string, detail: st
   problem: { status, type: `urn:rooms:problem:${type}`, title, detail },
 });
 
-const Row = z.object({ seq: z.number(), json: z.string() });
-const ROWS = "SELECT seq, json FROM messages";
+const ROWS = "SELECT seq, id, json FROM messages";
+// `dana/phone` is reached by an entry naming her, naming Dana, or by a message for everyone (`*`).
+const FOR = "EXISTS (SELECT 1 FROM recipients WHERE recipients.seq = messages.seq AND name IN (?, ?, ?))";
+const NEXT_FOR = "SELECT seq FROM (SELECT seq FROM recipients WHERE name = ? AND seq > ? ORDER BY seq LIMIT ?)";
 const UNANSWERED = "NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.re = messages.id AND reply.kind = 'answer')";
 
 /** What `re` on an answer or a take points at. An ask is answered exactly when the list holds an answer to it. */
@@ -47,8 +50,15 @@ export interface ReadQuery {
   to?: string | undefined;
 }
 
+/** A message as the room stored it. `json` is served as it is: only `post` writes it, and it validates first. */
+export interface Stored {
+  seq: number;
+  id: string;
+  json: string;
+}
+
 export interface Page {
-  messages: Message[];
+  messages: Stored[];
   cursor: string;
 }
 
@@ -57,6 +67,7 @@ export class Home {
   readonly #now: () => number;
   readonly #waiters = new Set<() => void>();
   readonly #recent = new Map<string, number[]>();
+  #opened = false;
 
   constructor(sql: Sql, now: () => number = Date.now) {
     this.#sql = sql;
@@ -65,8 +76,26 @@ export class Home {
       "CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT)",
     );
     sql.run("CREATE INDEX IF NOT EXISTS messages_re ON messages(re)");
+    sql.run("CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, seq)");
     // The rule itself, held by the database: an ask has at most one answer.
     sql.run("CREATE UNIQUE INDEX IF NOT EXISTS one_answer ON messages(re) WHERE kind = 'answer'");
+    // Who each message is for, kept by the database beside the message, so an inbox read never scans the list.
+    sql.run(
+      "CREATE TABLE IF NOT EXISTS recipients(name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(name, seq)) WITHOUT ROWID",
+    );
+    const everyone = "SELECT '*', seq FROM messages WHERE json_extract(json, '$.to') IS NULL";
+    const named = "SELECT value, seq FROM messages, json_each(messages.json, '$.to')";
+    sql.run(
+      `CREATE TRIGGER IF NOT EXISTS recipients_of AFTER INSERT ON messages BEGIN
+        INSERT INTO recipients ${everyone} AND seq = NEW.seq;
+        INSERT OR IGNORE INTO recipients ${named} WHERE seq = NEW.seq;
+      END`,
+    );
+    // Rooms stored before recipients existed are filled in once.
+    if (sql.all("SELECT 1 FROM recipients LIMIT 1").length === 0) {
+      sql.run(`INSERT INTO recipients ${everyone}`);
+      sql.run(`INSERT OR IGNORE INTO recipients ${named}`);
+    }
     sql.run("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
     sql.run(
       "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
@@ -74,7 +103,9 @@ export class Home {
   }
 
   get exists(): boolean {
-    return this.#sql.all("SELECT 1 FROM members LIMIT 1").length > 0;
+    // Members are never removed, so a room that exists stays so.
+    this.#opened ||= this.#sql.all("SELECT 1 FROM members LIMIT 1").length > 0;
+    return this.#opened;
   }
 
   /** The first member of a new room. Fails once the room has anyone in it. */
@@ -94,14 +125,12 @@ export class Home {
   member(token: string | undefined): string | undefined {
     if (!token) return undefined;
     const [row] = this.#sql.all("SELECT name FROM members WHERE token = ?", hash(token));
-    return z.object({ name: z.string() }).optional().parse(row)?.name;
+    const name = row?.name;
+    return typeof name === "string" ? name : undefined;
   }
 
   members(): string[] {
-    return z
-      .array(z.object({ name: z.string() }))
-      .parse(this.#sql.all("SELECT name FROM members ORDER BY name"))
-      .map((row) => row.name);
+    return this.#sql.all("SELECT name FROM members ORDER BY name").map((row) => String(row.name));
   }
 
   inviteIsLive(invite: string | undefined): boolean {
@@ -163,7 +192,8 @@ export class Home {
   }
 
   get(id: string): Message | undefined {
-    return this.#rows(`${ROWS} WHERE id = ?`, id)[0]?.message;
+    const [row] = this.#rows(`${ROWS} WHERE id = ?`, id);
+    return row && Message.parse(JSON.parse(row.json));
   }
 
   post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
@@ -223,22 +253,28 @@ export class Home {
         );
       }
     }
-    const where = [
-      "seq > ?",
-      ...(query.open ? [`kind = 'ask' AND ${UNANSWERED}`] : []),
-      ...(query.re === undefined ? [] : ["re = ?"]),
-    ];
-    const messages: Message[] = [];
-    // A page thinned by `to` keeps scanning, so an empty answer always means "caught up".
-    for (;;) {
-      const params = [after, ...(query.re === undefined ? [] : [query.re]), PAGE];
-      const rows = this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params);
-      for (const row of rows) {
-        after = row.seq;
-        if (query.to === undefined || isFor(row.message, query.to)) messages.push(row.message);
-      }
-      if (messages.length > 0 || rows.length < PAGE) break;
+    const where = ["seq > ?"];
+    const params: SqlValue[] = [after];
+    if (query.open) where.push(`kind = 'ask' AND ${UNANSWERED}`);
+    if (query.re !== undefined) {
+      where.push("re = ?");
+      params.push(query.re);
     }
+    if (query.to !== undefined) {
+      const names = ["*", query.to, person(query.to)];
+      if (where.length > 1) {
+        where.push(FOR);
+        params.push(...names);
+      } else {
+        // Nothing else narrows the list, so each name's own index gives its next page directly.
+        where.push(`seq IN (${names.map(() => NEXT_FOR).join(" UNION ALL ")})`);
+        params.push(...names.flatMap((name) => [name, after, PAGE]));
+      }
+    }
+    const messages = this.#rows(`${ROWS} WHERE ${where.join(" AND ")} ORDER BY seq LIMIT ?`, ...params, PAGE);
+    // A short page has seen the whole list, so the next read starts after all of it, not after the last match.
+    const reached = messages.length === PAGE ? messages.at(-1)?.seq : this.#top();
+    after = Math.max(after, reached ?? 0);
     return ok({ messages, cursor: `c${after.toString(36)}` });
   }
 
@@ -259,10 +295,8 @@ export class Home {
   }
 
   seqOf(id: string): string | undefined {
-    const [row] = z
-      .array(z.object({ seq: z.number() }))
-      .parse(this.#sql.all("SELECT seq FROM messages WHERE id = ?", id));
-    return row && `c${row.seq.toString(36)}`;
+    const seq = this.#sql.all("SELECT seq FROM messages WHERE id = ?", id)[0]?.seq;
+    return typeof seq === "number" ? `c${seq.toString(36)}` : undefined;
   }
 
   #target(re: string): Target {
@@ -329,10 +363,15 @@ export class Home {
     return undefined;
   }
 
-  #rows(query: string, ...params: SqlValue[]): { seq: number; message: Message }[] {
-    return z
-      .array(Row)
-      .parse(this.#sql.all(query, ...params))
-      .map((row) => ({ seq: row.seq, message: Message.parse(JSON.parse(row.json)) }));
+  #top(): number {
+    return Number(this.#sql.all("SELECT MAX(seq) AS seq FROM messages")[0]?.seq ?? 0);
+  }
+
+  #rows(query: string, ...params: SqlValue[]): Stored[] {
+    return this.#sql.all(query, ...params).map((row) => ({
+      seq: Number(row.seq),
+      id: String(row.id),
+      json: String(row.json),
+    }));
   }
 }

@@ -146,3 +146,16 @@ test("a reader waiting on the stream is woken by a message longer than one chunk
   await ertem.say({ text: "x".repeat(12_000) });
   expect((await waiting).messages.map((message) => message.text.length)).toEqual([12_000]);
 });
+
+test("`to=me` keeps what names me, my person or everyone, and a quiet read still moves past the rest", async () => {
+  const before = await dana.read("?to=me");
+  const mine = await ertem.say({ to: ["dana/phone"], text: "For the phone" });
+  const persons = await ertem.say({ to: ["dana"], text: "For Dana" });
+  const everyones = await ertem.say({ text: "For all" });
+  await ertem.say({ to: ["ertem"], text: "Not for Dana" });
+  const page = await dana.read(before.next);
+  expect(page.messages.map((message) => message.id)).toEqual([mine.id, persons.id, everyones.id]);
+  expect(new URL(page.next).searchParams.get("after")).toBe(
+    new URL((await dana.read(before.next.replace("to=me&", ""))).next).searchParams.get("after"),
+  );
+});
