@@ -9,6 +9,8 @@ import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 export const fileHome = (path: string): Home => {
   const db = new Database(path, { create: true });
   db.run("PRAGMA journal_mode = WAL");
+  // Another process sharing the file is waited for, not failed on.
+  db.run("PRAGMA busy_timeout = 5000");
   const sql: Sql = {
     run: (query, ...params: SqlValue[]) => void db.query(query).run(...params),
     all: (query, ...params: SqlValue[]) => db.query<SqlRow, SqlValue[]>(query).all(...params),

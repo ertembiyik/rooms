@@ -62,6 +62,7 @@ export class Room {
   ): Promise<{ room: string; from: string; token: string; invite: string }> {
     const response = await fetch(`${origin}/r`, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({ name }),
     });
@@ -75,6 +76,7 @@ export class Room {
     const room = `${url.origin}${url.pathname.replace(/\/$/, "")}`;
     const response = await fetch(`${room}/join`, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ invite, name }),
     });
