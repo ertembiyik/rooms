@@ -9,6 +9,8 @@ export type SqlRow = Record<string, SqlValue>;
 export interface Sql {
   run(query: string, ...params: SqlValue[]): void;
   all(query: string, ...params: SqlValue[]): SqlRow[];
+  /** Runs `work` on one snapshot; its writes land together or not at all. */
+  transaction<T>(work: () => T): T;
 }
 
 export interface Problem {
@@ -79,23 +81,15 @@ export class Home {
     sql.run("CREATE INDEX IF NOT EXISTS messages_kind ON messages(kind, seq)");
     // The rule itself, held by the database: an ask has at most one answer.
     sql.run("CREATE UNIQUE INDEX IF NOT EXISTS one_answer ON messages(re) WHERE kind = 'answer'");
-    // Who each message is for, kept by the database beside the message, so an inbox read never scans the list.
+    // Who each message is for, kept beside the message, so an inbox read never scans the list.
     sql.run(
       "CREATE TABLE IF NOT EXISTS recipients(name TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(name, seq)) WITHOUT ROWID",
     );
-    const everyone = "SELECT '*', seq FROM messages WHERE json_extract(json, '$.to') IS NULL";
-    const named = "SELECT value, seq FROM messages, json_each(messages.json, '$.to')";
-    sql.run(
-      `CREATE TRIGGER IF NOT EXISTS recipients_of AFTER INSERT ON messages BEGIN
-        INSERT INTO recipients ${everyone} AND seq = NEW.seq;
-        INSERT OR IGNORE INTO recipients ${named} WHERE seq = NEW.seq;
-      END`,
-    );
-    // Rooms stored before recipients existed are filled in once.
-    if (sql.all("SELECT 1 FROM recipients LIMIT 1").length === 0) {
-      sql.run(`INSERT INTO recipients ${everyone}`);
-      sql.run(`INSERT OR IGNORE INTO recipients ${named}`);
-    }
+    // Rooms stored before recipients existed are filled in once, all or nothing.
+    sql.transaction(() => {
+      if (sql.all("SELECT 1 FROM recipients LIMIT 1").length > 0) return;
+      for (const row of this.#rows(ROWS)) this.#address(row.seq, Message.parse(JSON.parse(row.json)).to);
+    });
     sql.run("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
     sql.run(
       "CREATE TABLE IF NOT EXISTS invites(secret TEXT PRIMARY KEY, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)",
@@ -143,6 +137,14 @@ export class Home {
 
   /** A new person needs an invite. A further agent of a person already here needs that person's token instead. */
   join(input: {
+    name: unknown;
+    invite?: string | undefined;
+    sponsor?: string | undefined;
+  }): Outcome<{ from: string; token: string }> {
+    return this.#sql.transaction(() => this.#join(input));
+  }
+
+  #join(input: {
     name: unknown;
     invite?: string | undefined;
     sponsor?: string | undefined;
@@ -197,6 +199,12 @@ export class Home {
   }
 
   post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
+    const outcome = this.#sql.transaction(() => this.#post(from, id, body));
+    if (outcome.ok && outcome.value.created) for (const wake of this.#waiters) wake();
+    return outcome;
+  }
+
+  #post(from: string, id: string, body: unknown): Outcome<{ created: boolean; message: Message }> {
     if (!z.uuid().safeParse(id).success)
       return fail(
         422,
@@ -229,18 +237,22 @@ export class Home {
     }
 
     const message: Message = { ...draft.data, id, from, at: new Date(this.#now()).toISOString() };
-    this.#sql.run(
-      "INSERT INTO messages(id, json, kind, re) VALUES (?, ?, ?, ?)",
+    const [row] = this.#sql.all(
+      "INSERT INTO messages(id, json, kind, re) VALUES (?, ?, ?, ?) RETURNING seq",
       id,
       JSON.stringify(message),
       kind,
       re ?? null,
     );
-    for (const wake of this.#waiters) wake();
+    this.#address(Number(row?.seq), draft.data.to);
     return ok({ created: true, message });
   }
 
   read(query: ReadQuery = {}): Outcome<Page> {
+    return this.#sql.transaction(() => this.#read(query));
+  }
+
+  #read(query: ReadQuery): Outcome<Page> {
     let after = 0;
     if (query.after !== undefined) {
       after = Number.parseInt(query.after.replace(/^c/, ""), 36);
@@ -361,6 +373,11 @@ export class Home {
     }
     this.#recent.set(from, [...recent, now]);
     return undefined;
+  }
+
+  #address(seq: number, to: string[] | undefined): void {
+    for (const name of new Set(to ?? ["*"]))
+      this.#sql.run("INSERT INTO recipients(name, seq) VALUES (?, ?)", name, seq);
   }
 
   #top(): number {

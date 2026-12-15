@@ -9,7 +9,8 @@ repo=${ROOMS_REPOSITORY:-ertembiyik/rooms}
 
 sha() {
 	value=$(awk -v file="$1" '$2 == file || $2 == "*" file { print $1 }' "$sums")
-	printf '%s' "$value" | grep -Eq '^[0-9a-f]{64}$' || { echo "formula.sh: $sums has no single checksum for $1" >&2; exit 1; }
+	case "$value" in *[!0-9a-f]*) value= ;; esac
+	[ "${#value}" -eq 64 ] || { echo "formula.sh: $sums has no single checksum for $1" >&2; exit 1; }
 	printf '%s' "$value"
 }
 

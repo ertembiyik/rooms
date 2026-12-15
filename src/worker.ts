@@ -4,7 +4,10 @@ import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 // The few parts of the Workers runtime this file touches, so the rest of the code needs no Workers types.
 interface ObjectState {
-  storage: { sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): SqlRow[] } } };
+  storage: {
+    sql: { exec(query: string, ...bindings: SqlValue[]): { toArray(): SqlRow[] } };
+    transactionSync<T>(work: () => T): T;
+  };
 }
 interface Env {
   /** Secret. When set, only its holders may open rooms on this deployment. */
@@ -17,9 +20,11 @@ const OPENING = "x-rooms-opening";
 /** One room: its SQLite storage is the home, and requests waiting for news wait inside this object. */
 export class RoomObject {
   readonly #sql: ObjectState["storage"]["sql"];
+  readonly #state: ObjectState;
   #home: Home | undefined;
 
   constructor(state: ObjectState) {
+    this.#state = state;
     this.#sql = state.storage.sql;
   }
 
@@ -32,6 +37,7 @@ export class RoomObject {
     this.#home ??= new Home({
       run: (query, ...params) => void this.#sql.exec(query, ...params),
       all: (query, ...params) => this.#sql.exec(query, ...params).toArray(),
+      transaction: (work) => this.#state.storage.transactionSync(work),
     });
     if (!this.#home.exists && !request.headers.has(OPENING)) return noSuchRoom();
     return handleRoom(request, this.#home, `${url.origin}/r/${id}`);

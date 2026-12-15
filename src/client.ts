@@ -82,35 +82,32 @@ export class Room {
   }
 
   async members(): Promise<string[]> {
-    return (
-      await parse(
-        await fetch(`${this.url}/members`, { headers: this.#headers() }),
-        z.array(z.object({ name: z.string() })),
-      )
-    ).map((member) => member.name);
+    return (await parse(await fetch(`${this.url}/members`, this.#with()), z.array(z.object({ name: z.string() })))).map(
+      (member) => member.name,
+    );
   }
 
   async invite(): Promise<string> {
     return (
-      await parse(
-        await fetch(`${this.url}/invites`, { method: "POST", headers: this.#headers() }),
-        z.object({ url: z.string() }),
-      )
+      await parse(await fetch(`${this.url}/invites`, this.#with({ method: "POST" })), z.object({ url: z.string() }))
     ).url;
   }
 
   /** One message by id. */
   async get(id: string): Promise<Message> {
-    return parse(await fetch(`${this.url}/messages/${id}`, { headers: this.#headers() }), Message);
+    return parse(await fetch(`${this.url}/messages/${id}`, this.#with()), Message);
   }
 
   /** `from` is a `next` link from an earlier page, or a query such as `?open=true&to=me`. */
   async read(from = "", options: { wait?: number; signal?: AbortSignal } = {}): Promise<Page> {
     const url = from.startsWith("?") || from === "" ? `${this.url}/messages${from}` : this.#mine(from);
-    const response = await fetch(url, {
-      headers: { ...this.#headers(), ...(options.wait ? { prefer: `wait=${options.wait}` } : {}) },
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
+    const response = await fetch(
+      url,
+      this.#with({
+        headers: options.wait ? { prefer: `wait=${options.wait}` } : {},
+        ...(options.signal ? { signal: options.signal } : {}),
+      }),
+    );
     const messages = await parse(response, z.array(Message));
     const next = NEXT.exec(response.headers.get("link") ?? "")?.[1];
     if (next === undefined) throw new RoomError(502, "No next link", 'The room answered without a `rel="next"` link.');
@@ -153,9 +150,10 @@ export class Room {
   }
 
   /** The place after everything the room holds now. */
-  async tail(from = ""): Promise<string> {
-    let page = await this.read(from);
-    while (page.messages.length > 0) page = await this.read(page.next);
+  async tail(from = "", signal?: AbortSignal): Promise<string> {
+    const options = signal ? { signal } : {};
+    let page = await this.read(from, options);
+    while (page.messages.length > 0) page = await this.read(page.next, options);
     return page.next;
   }
 
@@ -187,10 +185,10 @@ export class Room {
     const hangUp = (): void => connection.abort();
     until.addEventListener("abort", hangUp, { once: true });
     try {
-      const response = await fetch(place, {
-        headers: { ...this.#headers(), accept: "text/event-stream" },
-        signal: connection.signal,
-      });
+      const response = await fetch(
+        place,
+        this.#with({ headers: { accept: "text/event-stream" }, signal: connection.signal }),
+      );
       if (!response.ok || !response.body) throw new RoomError(response.status, "No stream", await response.text());
       const decoder = new TextDecoder();
       // Enough of the previous chunk to see a `data:` that was split across two.
@@ -215,11 +213,10 @@ export class Room {
   }
 
   async #put({ id = crypto.randomUUID(), ...draft }: Send & { kind: Message["kind"] }): Promise<Message> {
-    const response = await fetch(`${this.url}/messages/${id}`, {
-      method: "PUT",
-      headers: { ...this.#headers(), "content-type": "application/json" },
-      body: JSON.stringify(draft),
-    });
+    const response = await fetch(
+      `${this.url}/messages/${id}`,
+      this.#with({ method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(draft) }),
+    );
     return parse(response, Message);
   }
 
@@ -229,7 +226,8 @@ export class Room {
     throw new RoomError(502, "Foreign link", `The room pointed at ${link}, which is not its own message list.`);
   }
 
-  #headers(): Record<string, string> {
-    return { authorization: `Bearer ${this.token}` };
+  /** A request that carries the token. It follows no redirect, which could take the token somewhere else. */
+  #with(init: Omit<RequestInit, "headers"> & { headers?: Record<string, string> } = {}): RequestInit {
+    return { ...init, redirect: "error", headers: { ...init.headers, authorization: `Bearer ${this.token}` } };
   }
 }

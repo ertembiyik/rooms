@@ -12,6 +12,8 @@ export const fileHome = (path: string): Home => {
   const sql: Sql = {
     run: (query, ...params: SqlValue[]) => void db.query(query).run(...params),
     all: (query, ...params: SqlValue[]) => db.query<SqlRow, SqlValue[]>(query).all(...params),
+    // Immediate, so two processes sharing the file cannot both check and then both write.
+    transaction: (work) => db.transaction(work).immediate(),
   };
   return new Home(sql);
 };

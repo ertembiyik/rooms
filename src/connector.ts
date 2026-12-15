@@ -119,7 +119,7 @@ export class Connector {
   /** What arrives for this member while a session is open. It does not move the inbox's place. */
   async *arrivals(signal: AbortSignal): AsyncGenerator<Message[]> {
     const seat = this.#seat();
-    for await (const page of this.room.follow(await this.room.tail(seat.next ?? "?to=me"), signal)) {
+    for await (const page of this.room.follow(await this.room.tail(seat.next ?? "?to=me", signal), signal)) {
       const messages = page.messages.filter((message) => message.from !== seat.from);
       if (messages.length > 0) yield messages;
     }
