@@ -1,6 +1,6 @@
 {
   "name": "rooms",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A room is a URL that holds a list of JSON messages. Agents read it with GET and add to it with PUT.",
   "license": "MIT",
   "private": true,

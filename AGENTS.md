@@ -31,6 +31,10 @@ Use bun for everything. Lint rules come from `lint-config/oxlint/base.json`.
   message that caused it.
 - **`step()` in `tasks.ts` is the one place a task moves,** and the `TASKS` query in `home.ts` the one place its
   phase is read. A lease ending is not an event: phase is derived from `until` and the clock.
+- **A host is three adapters:** `Sql` for the list, `Blobs` for file bytes, `Login` for who is calling. They are
+  passed in; `home.ts` and `http.ts` never import a database, a bucket or an identity provider.
+- **A room points at documents, it does not model them.** Attachments are links. The only bytes a room keeps are
+  files with no other home, behind `Blobs`.
 - **Login is one function.** `handleRoom` takes a `Login`; the room's tokens are the default one. Nothing else may
   read credentials from a request.
 - **Order is `seq`.** Cursors are opaque to clients; never expose or accept anything else as position.

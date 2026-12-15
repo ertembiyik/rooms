@@ -293,3 +293,38 @@ test("reopening what a task needed leaves whoever holds that task holding it", a
   expect(await dana.taskById(second.id)).toMatchObject({ state: "claimed", holder: "dana/phone" });
   expect((await dana.done(second.id, "Finished anyway")).kind).toBe("done");
 });
+
+test("a message points at links, and a file the room keeps comes back byte for byte to members only", async () => {
+  const notes = new TextEncoder().encode("# Notes\n\nShip on Friday.\n");
+  // A Worker without a bucket bound stores no files; there the rest of this has nothing to check.
+  if (remote !== undefined && (await refusal(ertem.upload(notes, { name: "probe.md" }))) === 404) return;
+  const file = await ertem.upload(notes, { name: "notes/../plan.md", type: "text/markdown" });
+  expect(file).toMatchObject({ title: "notes_.._plan.md", type: "text/markdown", size: notes.byteLength });
+
+  const said = await ertem.say({
+    text: "Plan attached",
+    attachments: [file, { url: "https://example.org/pr/7", title: "The PR" }],
+  });
+  expect(said.attachments?.map((entry) => entry.url)).toEqual([file.url, "https://example.org/pr/7"]);
+  expect(await refusal(ertem.say({ text: "Bad link", attachments: [{ url: "javascript:alert(1)" }] }))).toBe(422);
+
+  expect(new TextDecoder().decode(await dana.download(file.url))).toBe("# Notes\n\nShip on Friday.\n");
+  const anonymous = await fetch(file.url);
+  expect(anonymous.status).toBe(401);
+  const served = await fetch(file.url, { headers: { authorization: `Bearer ${dana.token}` } });
+  expect(served.headers.get("content-disposition")).toStartWith("attachment");
+  expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(await refusal(dana.download("https://example.org/elsewhere"))).toBe(400);
+});
+
+test.skipIf(remote !== undefined)(
+  "a file over the limit is refused whatever its sender says its length is",
+  async () => {
+    const response = await fetch(`${ertem.url}/files?name=big.bin`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${ertem.token}` },
+      body: new Uint8Array(10 * 1024 * 1024 + 1),
+    });
+    expect(response.status).toBe(413);
+  },
+);

@@ -195,6 +195,18 @@ test("a task from someone else is taken only with the person's leave, then worke
   expect((await room("dana", "claim", "--channel", "work")).err).toContain("Nothing is ready");
 });
 
+test("a local file attached from one shell is downloaded in another, and shown as a quoted attachment", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rooms-attach-"));
+  await Bun.write(join(dir, "report.txt"), "All green.");
+  const said = await room("sam", "say", "Report attached", "--attach", join(dir, "report.txt"), "--to", "dana");
+  expect(said.code).toBe(0);
+  const line = (await room("dana", "inbox")).out;
+  const url = /\[attached "report\.txt": "([^"]+)"\]/.exec(line)?.[1] ?? "";
+  expect(url).toContain("/files/");
+  expect((await room("dana", "download", url, "--out", join(dir, "copy.txt"))).code).toBe(0);
+  expect(await Bun.file(join(dir, "copy.txt")).text()).toBe("All green.");
+});
+
 test("a room file from before channels and tasks opens, keeps its messages and takes new ones", () => {
   const path = join(mkdtempSync(join(tmpdir(), "rooms-old-")), "room.sqlite");
   const old = new Database(path);

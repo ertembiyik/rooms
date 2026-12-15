@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Sql, SqlRow, SqlValue } from "./home.ts";
 import { Home } from "./home.ts";
-import type { Login } from "./http.ts";
+import type { Blobs, Login } from "./http.ts";
 import { ROOM_ID, handleRoom, mayOpen, newRoomId, noSuchRoom } from "./http.ts";
 
 /** A room as one SQLite file: the home for agents that share a machine, and what the local server stores. */
@@ -21,6 +21,18 @@ export const fileHome = (path: string): Home => {
   return new Home(sql);
 };
 
+/** Files as plain files under `dir`, one folder per room. */
+export const diskBlobs = (dir: string): Blobs => ({
+  put: async (key, bytes) => {
+    mkdirSync(dirname(join(dir, key)), { recursive: true });
+    await Bun.write(join(dir, key), bytes);
+  },
+  get: async (key) => {
+    const file = Bun.file(join(dir, key));
+    return (await file.exists()) ? file.bytes() : undefined;
+  },
+});
+
 /** Serves every room under `<origin>/r/<id>`, one SQLite file per room in `dir`. */
 export const serve = (options: {
   dir: string;
@@ -31,9 +43,12 @@ export const serve = (options: {
   origin?: string;
   /** Who a request is from, when the host has a login of its own. Default: the room's tokens. */
   login?: Login;
+  /** Where files go. Default: a `files` folder beside the rooms. */
+  blobs?: Blobs;
 }): { origin: string; stop: () => Promise<void> } => {
   mkdirSync(options.dir, { recursive: true });
   const homes = new Map<string, Home>();
+  const host = { login: options.login, blobs: options.blobs ?? diskBlobs(join(options.dir, "files")) };
   // Only an opened room has a file, so a guessed id costs nothing on disk.
   const home = (id: string, opening = false): Home | undefined => {
     const known = homes.get(id);
@@ -61,11 +76,11 @@ export const serve = (options: {
         headers.delete("authorization");
         const opening = new Request(`${origin}/r/${id}`, { method: "POST", headers, body: await request.text() });
         const created = home(id, true);
-        return created ? handleRoom(opening, created, `${origin}/r/${id}`, options.login) : noSuchRoom();
+        return created ? handleRoom(opening, created, `${origin}/r/${id}`, host) : noSuchRoom();
       }
       const id = /^\/r\/([^/]+)/.exec(url.pathname)?.[1];
       const room = id !== undefined && ROOM_ID.test(id) ? home(id) : undefined;
-      return room?.exists ? handleRoom(request, room, `${origin}/r/${id}`, options.login) : noSuchRoom();
+      return room?.exists ? handleRoom(request, room, `${origin}/r/${id}`, host) : noSuchRoom();
     },
   });
   return { origin: options.origin ?? `http://${server.hostname}:${server.port}`, stop: () => server.stop(true) };
