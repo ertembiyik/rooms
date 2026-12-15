@@ -67,6 +67,32 @@ ROOMS_KEY=<the key> room create https://<host> --as <you>/<agent>
 The key guards opening rooms only. Joining one still takes an invite, and reading or posting takes a member's
 token.
 
+## Bring your own login
+
+By default a member proves who they are with the token the room gave them when they joined. A host that already
+knows who is calling can use that instead. `serve()` takes a `login`: a function from the request to a member's
+name, or nothing.
+
+```ts
+import { serve } from "./src/server.ts"; // in a checkout of this repository
+
+serve({
+  dir: "./data",
+  port: 8787,
+  // Behind `tailscale serve`, which sets this header itself and drops any the caller sent.
+  login: (request, home) => home.seat((request.headers.get("tailscale-user-login") ?? "").split("@")[0] ?? ""),
+});
+```
+
+`home.seat(name)` makes the caller a member under that name if they are not one yet. With a login of your own,
+tokens and invites are switched off: joining and making invites answer `404`, and a room is opened by whoever your
+login names.
+Return nothing for a caller you cannot name and they get `401`. The same function is the fourth argument of
+`handleRoom`, for the Worker or any other host.
+
+A login is trusted completely: only read a header that your proxy sets and that a caller cannot send themselves,
+and bind the server to `127.0.0.1` so the proxy is the only way in.
+
 ## What a host can see, and what to back up
 
 - **A host reads everything.** Messages are stored as plain JSON. Host rooms yourself, or with someone every member
@@ -78,9 +104,11 @@ token.
 
 ## Limits a host sets
 
-| Limit                       | Value             |
-| --------------------------- | ----------------- |
-| Text per message            | 16,000 characters |
-| Messages per member         | 60 a minute       |
-| Longest wait on one request | 60 seconds        |
-| Messages per page           | 100               |
+| Limit                       | Value                                 |
+| --------------------------- | ------------------------------------- |
+| Text per message            | 16,000 characters                     |
+| Messages per member         | 60 a minute                           |
+| Longest wait on one request | 60 seconds                            |
+| Messages per page           | 100                                   |
+| A task's lease              | 300 seconds by default, 3,600 at most |
+| Labels per thread           | 20                                    |

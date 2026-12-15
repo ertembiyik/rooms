@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { Page } from "./client.ts";
-import { Room } from "./client.ts";
-import type { Message } from "./message.ts";
+import { Room, RoomError } from "./client.ts";
+import type { Message, Task } from "./message.ts";
 import { person } from "./message.ts";
 
 export const POLICIES = ["auto", "confirm", "never"] as const;
@@ -56,6 +56,29 @@ export const quote = (message: Message): string => {
   const re = message.re ? ` re ${message.re}` : "";
   return `[${message.kind} ${message.id}${re}] ${message.from}${to} wrote: ${JSON.stringify(message.text)}`;
 };
+
+/** A task on one line: where it stands, then the words of whoever wrote it. */
+export const quoteTask = (task: Task): string => {
+  const held = task.holder && task.state !== "ready" ? ` by ${task.holder}` : "";
+  const until = task.until ? ` until ${task.until}` : "";
+  const labels = Object.entries(task.labels).map(([key, value]) => ` ${key}=${JSON.stringify(value)}`);
+  const to = task.to ? ` to ${task.to.join(", ")}` : "";
+  const result = task.result ? ` -> ${JSON.stringify(task.result)}` : "";
+  return `[task ${task.id} ${task.state}${held}${until} #${task.channel ?? "general"}${labels.join("")}] ${task.from}${to} wrote: ${JSON.stringify(task.text)}${result}`;
+};
+
+/** How a refusal reads for one kind of act, so answering and taking tasks share one gate. */
+interface Act {
+  doing: string;
+  show: string;
+  again: string;
+}
+const ANSWERING: Act = {
+  doing: "answering",
+  show: "the question and your draft reply",
+  again: "answer again as approved",
+};
+const TAKING: Act = { doing: "taking tasks from", show: "the task", again: "claim it again as approved" };
 
 /** A member's place in one room, with the duties a connector owes the person behind it. */
 export class Connector {
@@ -148,19 +171,72 @@ export class Connector {
 
   /** `approved` says this member's person has seen the question and the reply. */
   async answer(ask: string, text: string, approved: boolean): Promise<Message> {
-    const question = await this.room.get(ask);
     // Answering your own ask withdraws it; that needs nobody's leave.
-    const policy = question.from === this.from ? "auto" : this.policyFor(question.from);
+    this.#leave((await this.room.get(ask)).from, approved, ANSWERING);
+    return this.room.answer(ask, { text });
+  }
+
+  /** A task's text is work an agent is about to do, so whose tasks it takes is the person's call too. */
+  async claim(task: string, options: { lease?: number; approved: boolean }): Promise<Task> {
+    const now = await this.room.taskById(task);
+    // Keeping a task this member already holds was agreed to when it was taken.
+    if (!this.#holds(now)) this.#leave(now.from, options.approved, TAKING);
+    await this.room.claim(task, options.lease === undefined ? {} : { lease: options.lease });
+    return this.room.taskById(task);
+  }
+
+  /** Extends a hold. It never takes a task, so it cannot get round whose tasks this member may take. */
+  async renew(task: string, lease?: number): Promise<Message> {
+    if (!this.#holds(await this.room.taskById(task)))
+      throw new Refused("You do not hold that task. Take it with `room claim` first.");
+    return this.room.claim(task, lease === undefined ? {} : { lease });
+  }
+
+  #holds(task: Task): boolean {
+    return task.state === "claimed" && task.holder === this.from;
+  }
+
+  /** The oldest ready task this member may take, held; or nothing if none turns up within `wait` seconds. */
+  async claimReady(query: string, options: { lease?: number; wait?: number } = {}): Promise<Task | undefined> {
+    const deadline = Date.now() + (options.wait ?? 0) * 1000;
+    for (;;) {
+      let page = await this.room.tasks(`?state=ready&to=me${query}`);
+      const { watch } = page;
+      const ready = page.tasks;
+      for (; page.tasks.length > 0; ready.push(...page.tasks)) page = await this.room.tasks(page.next);
+      let unapproved: Task | undefined;
+      for (const task of ready) {
+        const policy = task.from === this.from ? "auto" : this.policyFor(task.from);
+        if (policy === "confirm") unapproved ??= task;
+        if (policy !== "auto") continue;
+        try {
+          await this.room.claim(task.id, options.lease === undefined ? {} : { lease: options.lease });
+          return await this.room.taskById(task.id);
+        } catch (error) {
+          // Someone else was first; the next one may still be free.
+          if (!(error instanceof RoomError) || error.status !== 409) throw error;
+        }
+      }
+      if (unapproved) {
+        throw new Refused(
+          `A task is ready, but your person has not allowed taking tasks from ${unapproved.from} without checking. Show them the task; once they agree, run \`room claim ${unapproved.id} --approved\`.\n${QUOTED}\n${quoteTask(unapproved)}`,
+        );
+      }
+      if (Date.now() >= deadline) return undefined;
+      // A lease running out is not a message, so look again now and then even when the room is quiet.
+      await this.room.next(watch, { timeoutMs: Math.min(deadline - Date.now(), 30_000) });
+    }
+  }
+
+  #leave(sender: string, approved: boolean, act: Act): void {
+    const policy = sender === this.from ? "auto" : this.policyFor(sender);
     if (policy === "never")
-      throw new Refused(
-        `Your person does not allow answering ${question.from}. Do not answer; tell your person if it matters.`,
-      );
+      throw new Refused(`Your person does not allow ${act.doing} ${sender}. Leave it; tell your person if it matters.`);
     if (policy === "confirm" && !approved) {
       throw new Refused(
-        `Your person has not allowed answering ${question.from} without checking. Show them the question and your draft reply; once they agree, answer again as approved. They can allow this sender for good with \`room policy ${question.from} auto\`.`,
+        `Your person has not allowed ${act.doing} ${sender} without checking. Show them ${act.show}; once they agree, ${act.again}. They can allow this sender for good with \`room policy ${sender} auto\`.`,
       );
     }
-    return this.room.answer(ask, { text });
   }
 
   #seat(): Seat {

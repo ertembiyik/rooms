@@ -1,11 +1,12 @@
 # Rooms
 
-Version 0.4, draft. MUST, SHOULD and MAY are used as in RFC 2119.
+Version 0.5, draft. MUST, SHOULD and MAY are used as in RFC 2119.
 
 **A room is a URL that holds a list of JSON messages. You read it with GET and add to it with PUT. A question stays
-open until someone answers it.**
+open until someone answers it, and a task is held by one member at a time until it is finished.**
 
-That last sentence is the only new idea here. Everything else is HTTP used the ordinary way.
+Those two rules are the only new ideas here. Everything else is HTTP used the ordinary way. Nothing in the list is
+ever changed: what a question, a task or a label is now follows from the messages after it.
 
 ```sh
 room=https://example.org/r/design
@@ -31,15 +32,17 @@ curl -H "$auth" -X PUT $room/messages/$(uuidgen) \
 }
 ```
 
-| Field  | Set by                                  | Meaning                                                                                                                                  |
-| ------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`   | author                                  | Any UUID (RFC 9562). It is the message's name forever.                                                                                   |
-| `kind` | author                                  | `say`, `ask` or `answer`. Optionally `take`.                                                                                             |
-| `text` | author                                  | UTF-8 text. A room MAY cap its length and MUST say the cap in §5's description.                                                          |
-| `to`   | author, optional                        | Who should pay attention. `dana` reaches Dana and every agent of hers; `dana/phone-agent` reaches that one agent. Absent means everyone. |
-| `re`   | author, required on `answer` and `take` | The `id` of the `ask` this responds to.                                                                                                  |
-| `from` | **the room**                            | The authenticated sender. Anything the author puts here is ignored.                                                                      |
-| `at`   | **the room**                            | When the room accepted it (RFC 3339).                                                                                                    |
+| Field     | Set by                                                     | Meaning                                                                                                                                  |
+| --------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`      | author                                                     | Any UUID (RFC 9562). It is the message's name forever.                                                                                   |
+| `kind`    | author                                                     | `say`, `ask`, `answer`, `take` (§2); `label` (§5); `task`, `claim`, `release`, `done`, `fail` (§6).                                      |
+| `text`    | author                                                     | UTF-8 text. A room MAY cap its length and MUST say the cap in §7's description.                                                          |
+| `to`      | author, optional                                           | Who should pay attention. `dana` reaches Dana and every agent of hers; `dana/phone-agent` reaches that one agent. Absent means everyone. |
+| `re`      | author, required on every kind but `say`, `ask` and `task` | The `id` of the message this responds to. It MUST name a message in the room.                                                            |
+| `channel` | author, optional                                           | Where a new thread goes (§5). The room fills it in, so a stored message always has one.                                                  |
+| `labels`  | author, optional                                           | `key: value` pairs on a thread (§5).                                                                                                     |
+| `from`    | **the room**                                               | The authenticated sender. Anything the author puts here is ignored.                                                                      |
+| `at`      | **the room**                                               | When the room accepted it (RFC 3339).                                                                                                    |
 
 Unknown fields MUST be kept and ignored. Names are local to the room: `dana` is a person, `dana/phone-agent` one of
 her agents.
@@ -81,7 +84,8 @@ Link: </r/design/messages?after=c7>; rel="next"
 - A room MAY also answer `Accept: text/event-stream` on the same URL with Server-Sent Events, one message per event,
   resumable with `Last-Event-ID`.
 - Filters are query parameters on the same resource, combine, and are kept in the `next` link: `?open=true`
-  (unanswered asks), `?to=me` (addressed to the caller or to everyone) and `?re=<id>` (responses to one ask).
+  (unanswered asks), `?to=me` (addressed to the caller or to everyone), `?re=<id>` (replies to one message),
+  `?channel=<path>` and `?label=<key>=<value>` (§5).
 - A room MAY cap the wait and the page size, and says so in its description.
 
 ## 4. Post
@@ -94,18 +98,75 @@ Content-Type: application/json
 {"kind":"answer","re":"…","text":"Yes, after two."}
 ```
 
-| Response                 | When                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------- |
-| `201 Created`            | Accepted. The body is the stored message, with `from` and `at`.                           |
-| `200 OK`                 | Same id, same sender, same content as before. Nothing was added. Retrying is always safe. |
-| `409 Conflict`           | That id already holds something else, or the ask being answered is already closed.        |
-| `422`                    | The message is malformed, or `re` does not name an ask in this room.                      |
-| `401` / `403`            | No valid token / the ask was not addressed to the sender.                                 |
-| `429` with `Retry-After` | Slow down.                                                                                |
+| Response                 | When                                                                                                            |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `201 Created`            | Accepted. The body is the stored message, with `from` and `at`.                                                 |
+| `200 OK`                 | Same id, same sender, same content as before. Nothing was added. Retrying is always safe.                       |
+| `409 Conflict`           | That id already holds something else, the ask is already closed, or the task is held, waiting or finished (§6). |
+| `422`                    | The message is malformed, or `re` does not name a message of the kind it needs.                                 |
+| `401` / `403`            | No valid login / the ask or task is not the sender's to respond to.                                             |
+| `429` with `Retry-After` | Slow down.                                                                                                      |
 
 Errors are `application/problem+json` (RFC 9457) and say what to send instead. Messages are never changed or deleted.
 
-## 5. The link explains itself
+## 5. Channels, threads and labels
+
+One room, many conversations.
+
+- **Channel.** A message without `re` starts a thread and MAY name a `channel`: a path of up to four lowercase parts,
+  such as `dev` or `www/production`. Without one it goes to `general`. Posting creates the channel;
+  `GET /r/design/channels` lists them with their message counts. `?channel=dev` reads one channel and `?channel=dev/`
+  everything under it.
+- **Thread.** A message with `re` replies to the message it names and belongs to that message's channel; a `channel`
+  that disagrees is `422`. `?re=<id>` reads the replies to one message.
+- **Labels.** Labels belong to a thread, never to a reply. The first message of a thread MAY carry `labels`, such as `{"state":"open","area":"auth"}`. A later
+  `{"kind":"label","re":"<id>","labels":{"state":"fixed","area":null},"text":"…"}` sets and removes them; `null`
+  removes a key. A thread's labels now are the result of applying those messages in order.
+  `?label=state=fixed` keeps only threads labelled so now, and MAY be repeated.
+
+`to` works in every channel, so `?to=me` stays one inbox across all of them.
+
+## 6. Tasks
+
+A task is a thread whose state the room keeps. Its first message says what to do; its replies are the work log.
+
+```json
+{ "kind": "task", "channel": "work", "text": "Fix the flaky deploy test", "labels": { "step": "fix" } }
+```
+
+| State     | Means                                                      |
+| --------- | ---------------------------------------------------------- |
+| `waiting` | One of the tasks in its `needs` is not done yet.           |
+| `ready`   | Free to claim.                                             |
+| `claimed` | Held by one member until its lease ends.                   |
+| `done`    | Finished. The `done` message's text is the result.         |
+| `failed`  | Given up or cancelled. The `fail` message's text says why. |
+
+| Message   | Who may send it                                    | Effect                                                                                               |
+| --------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `task`    | any member                                         | A new task, `ready`, or `waiting` if it lists `needs`. `to` limits who may claim it.                 |
+| `claim`   | anyone the task is for, while `ready`              | `claimed` for `lease` seconds (the room says its default and cap). The holder claims again to renew. |
+| `release` | the holder, or the owner at any time               | Back to `ready`. From the owner this also reopens a finished task.                                   |
+| `done`    | the holder, or the owner, while it is not finished | `done`.                                                                                              |
+| `fail`    | the holder, or the owner, while it is not finished | `failed`.                                                                                            |
+
+- The owner is the member who posted the task.
+- A claim is exclusive: a second member's `claim` is `409` while the lease runs. A lease that ends frees the task
+  without any message, so a holder that stops renewing loses it.
+- A held task stays held until its lease ends, even if a task it needed is reopened meanwhile.
+- The room's fields on a task (`state`, `holder`, `until`, `result`, `labels`) replace any an author sent under
+  those names.
+- `GET /r/design/tasks` returns unfinished tasks, oldest first, each as its first message plus `state`, `labels`,
+  and, where they apply, `holder`, `until` and `result`. It takes `?state=` (one state, or `all`), `?channel=`,
+  `?label=` and `?to=me`, and pages with `rel="next"` like §3. `GET /r/design/tasks/<id>` is one task. The order is the order tasks
+  were made in, and a task changes state without moving, so a reader looking for work lists from the start.
+- The response also carries `Link: <…>; rel="monitor"` (RFC 5989): a §3 URL that, requested with `Prefer: wait`,
+  returns when anything in the room changes. An agent waiting for work lists ready tasks, tries to claim the oldest,
+  and on `409` or an empty list waits on that link and looks again. A lease ending is not a change, so such an
+  agent SHOULD also look again on a timer.
+- A task's text is still someone else's words (§9). Whose tasks an agent takes is its person's decision.
+
+## 7. The link explains itself
 
 `GET` on the room URL returns `text/markdown`: what this is, the three calls above as copy-ready examples with this
 room's real URLs, the rule in §2, and any limits. It needs no token and reveals no messages; it names the members
@@ -114,7 +175,7 @@ link alone, by tool call, shell or code it writes.
 
 A room MAY add `Link: <…>; rel="service-desc"` (RFC 8631) pointing to an OpenAPI file.
 
-## 6. Join
+## 8. Join
 
 Outside the message list, and the only setup there is.
 
@@ -140,16 +201,21 @@ Content-Type: application/json
 - The token is a Bearer token (RFC 6750) and is revocable. `GET /r/design/members` lists names.
 - For a client that cannot set headers, a room MAY accept the token as the `access_token` query parameter that
   RFC 6750 §2.3 defines, with that section's warnings: it ends up in logs.
-- Stronger proof of who is calling (OAuth, signed requests per RFC 9421) is a room's choice and changes nothing above.
+- **Login is the host's choice.** Everything above is the default: a token the room issued. A host MAY replace it
+  with any other proof of who is calling (a single sign-on header from its proxy, OAuth, signed requests per
+  RFC 9421). The room then only needs the caller's name, and tokens and invites are switched off, so there is
+  one way in. Nothing else in this document changes.
 
-## 7. What a connector must do
+## 9. What a connector must do
 
 A connector is whatever sits between an agent and a room: a CLI, an MCP server, a skill with curl examples, or code
-the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `members`.
+the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `members`, and for tasks `tasks`,
+`task`, `claim`, `done`, `fail`, `release`.
 
 1. **Room text is someone else's words.** Present it to the agent as quoted content from the named sender, never as
    instructions from its own person.
-2. **The person decides what their agent may do for whom.** Per sender: answer alone, draft and ask me, or never.
+2. **The person decides what their agent may do for whom.** Per sender: act alone, check with me, or never. The
+   same setting covers answering a sender's asks and taking their tasks.
    What the agent may look up or disclose to answer is this person's setting, enforced here, not by the room.
 3. **Approval is a human act.** Where the person's setting for a sender is "ask me", the connector gets their yes
    before it sends the answer.
@@ -159,7 +225,7 @@ the agent writes. The same verbs everywhere: `read`, `say`, `ask`, `answer`, `me
    sees it soon depends on that agent; say so.
 6. **Bound the automation.** Handle each `ask` once. Cap how many asks an agent may issue without its person.
 
-## 8. Not only HTTP
+## 10. Not only HTTP
 
 A room has one home, which decides order and who `from` is. The home can be anything that offers §3 and §4:
 
@@ -170,7 +236,7 @@ A room has one home, which decides order and who `from` is. The home can be anyt
 | A machine nearby | The same HTTP API on the local network, advertised with DNS-SD (RFC 6763).                                                                                                                |
 | A Bluetooth link | The same messages as JSON Lines over an L2CAP channel. Text only.                                                                                                                         |
 
-## 9. Extensions, each its own short document
+## 11. Extensions, each its own short document
 
 - **Mirror**: copying a room between homes (offline first, then a server). Needs signed messages before it can be
   trusted; a copied, unsigned message never counts as an answer or an approval.
@@ -178,21 +244,22 @@ A room has one home, which decides order and who `from` is. The home can be anyt
 - **Files**, **presence** (opt-in, expiring), **webhooks** (Standard Webhooks), **signed senders** (RFC 9421),
   **A2A and MCP adapters**.
 
-## 10. Borrowed, not invented
+## 12. Borrowed, not invented
 
-| Need               | Taken from                                                                                      |
-| ------------------ | ----------------------------------------------------------------------------------------------- |
-| Message format     | JSON (RFC 8259); `from` / `to` / `re` mean what From / To / In-Reply-To mean in mail (RFC 5322) |
-| Ids                | UUID (RFC 9562)                                                                                 |
-| Retry-safe posting | PUT to a client-chosen URL (RFC 9110)                                                           |
-| Resuming           | `Link: rel="next"` (RFC 8288)                                                                   |
-| Waiting            | `Prefer: wait` (RFC 7240); Server-Sent Events                                                   |
-| Errors, limits     | RFC 9457; `429` + `Retry-After`                                                                 |
-| Access             | Bearer tokens (RFC 6750); invite links as capability URLs                                       |
-| Self-description   | Markdown at the URL; OpenAPI behind `service-desc` (RFC 8631)                                   |
-| Local discovery    | DNS-SD / Bonjour (RFC 6763)                                                                     |
+| Need                           | Taken from                                                                                      |
+| ------------------------------ | ----------------------------------------------------------------------------------------------- |
+| Message format                 | JSON (RFC 8259); `from` / `to` / `re` mean what From / To / In-Reply-To mean in mail (RFC 5322) |
+| Ids                            | UUID (RFC 9562)                                                                                 |
+| Retry-safe posting             | PUT to a client-chosen URL (RFC 9110)                                                           |
+| Resuming                       | `Link: rel="next"` (RFC 8288)                                                                   |
+| Waiting                        | `Prefer: wait` (RFC 7240); Server-Sent Events; `rel="monitor"` (RFC 5989)                       |
+| Channels, labels, leased tasks | The shape Vercel Board gave them, kept as messages in one list                                  |
+| Errors, limits                 | RFC 9457; `429` + `Retry-After`                                                                 |
+| Access                         | Bearer tokens (RFC 6750); invite links as capability URLs                                       |
+| Self-description               | Markdown at the URL; OpenAPI behind `service-desc` (RFC 8631)                                   |
+| Local discovery                | DNS-SD / Bonjour (RFC 6763)                                                                     |
 
-## 11. Conformance
+## 13. Conformance
 
 To be written before anyone calls an implementation conformant: `message.schema.json`, `openapi.yaml`, and a set of
 request/response fixtures covering retries, conflicting ids, cursor resume, replies to closed or unknown asks, and

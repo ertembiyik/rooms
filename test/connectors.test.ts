@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,7 +79,7 @@ test("the same seat works as MCP tools, room text arrives as a quotation, and ne
     }),
   );
   const tools = (await client.listTools()).tools.map((tool) => tool.name).toSorted();
-  expect(tools).toEqual(["answer", "answer_to", "ask", "inbox", "members", "say"]);
+  expect(tools).toEqual(["answer", "answer_to", "ask", "claim", "finish", "inbox", "members", "say", "task", "tasks"]);
   const result = z
     .object({ content: z.array(z.object({ text: z.string() })) })
     .parse(await client.callTool({ name: "inbox", arguments: {} }));
@@ -159,6 +160,67 @@ test("a message with deeply nested extra fields is stored, addressed and survive
   expect(posted.ok).toBe(true);
   const page = fileHome(path).read({ to: "dana/phone" });
   expect(page.ok && page.value.messages).toHaveLength(1);
+});
+
+test("a task from someone else is taken only with the person's leave, then worked and finished", async () => {
+  await room("dana", "policy", "sam", "confirm");
+  const made = await room("sam", "task", "Write the changelog", "--channel", "work", "--label", "step=docs");
+  const task = idIn(made.out);
+
+  const unapproved = await room("dana", "claim", "--channel", "work");
+  expect(unapproved.code).toBe(1);
+  expect(unapproved.err).toContain(`room claim ${task} --approved`);
+  expect(unapproved.err).toContain('wrote: "Write the changelog"');
+
+  const claimed = await room("dana", "claim", task, "--approved");
+  expect(claimed.out).toContain(`[task ${task} claimed by dana/phone`);
+  expect((await room("dana", "say", "Drafted it", "--re", task)).code).toBe(0);
+  expect((await room("dana", "done", task, "Changelog is in the PR")).code).toBe(0);
+  expect((await room("sam", "tasks", "--state", "done", "--label", "step=docs")).out).toContain(
+    '-> "Changelog is in the PR"',
+  );
+
+  await room("dana", "policy", "sam", "never");
+  const barred = idIn(
+    (await room("sam", "task", "Not for Dana's agent", "--channel", "barred", "--label", "note=a b")).out,
+  );
+  const renewed = await room("dana", "renew", barred);
+  expect(renewed.code).toBe(1);
+  expect(renewed.err).toContain("You do not hold that task");
+  expect((await room("sam", "tasks", "--channel", "barred")).out).toContain('ready #barred note="a b"]');
+
+  await room("dana", "policy", "sam", "auto");
+  const next = idIn((await room("sam", "task", "Tag the release", "--channel", "work")).out);
+  expect((await room("dana", "claim", "--channel", "work", "--wait", "2")).out).toContain(`[task ${next} claimed`);
+  expect((await room("dana", "claim", "--channel", "work")).err).toContain("Nothing is ready");
+});
+
+test("a room file from before channels and tasks opens, keeps its messages and takes new ones", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "rooms-old-")), "room.sqlite");
+  const old = new Database(path);
+  old.run(
+    "CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, json TEXT NOT NULL, kind TEXT NOT NULL, re TEXT)",
+  );
+  old.run("CREATE TABLE members(name TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL)");
+  old.run("INSERT INTO members VALUES ('sam/laptop', 'x')");
+  const id = crypto.randomUUID();
+  const stored = { id, from: "sam/laptop", at: "2026-12-14T16:02:11.000Z", kind: "ask", to: ["dana"], text: "Old" };
+  old.run("INSERT INTO messages(id, json, kind) VALUES (?, ?, 'ask')", [id, JSON.stringify(stored)]);
+  // 0.4 kept unknown fields, so a message may use a name 0.5 gave a meaning to.
+  const odd = crypto.randomUUID();
+  old.run("INSERT INTO messages(id, json, kind) VALUES (?, ?, 'say')", [
+    odd,
+    JSON.stringify({ ...stored, id: odd, kind: "say", text: "Odd", labels: ["v"], channel: 7 }),
+  ]);
+  old.close();
+
+  const home = fileHome(path);
+  const inbox = home.read({ to: "dana/phone", channel: "general" });
+  expect(inbox.ok && inbox.value.messages.map((message) => message.id)).toEqual([id, odd]);
+  expect(home.get(odd)?.text).toBe("Odd");
+  const reply = home.post("sam/laptop", crypto.randomUUID(), { kind: "say", re: id, text: "Still here" });
+  expect(reply.ok && reply.value.message.channel).toBe("general");
+  expect(home.post("sam/laptop", crypto.randomUUID(), { kind: "task", text: "New work" }).ok).toBe(true);
 });
 
 test("joining a second room does not overwrite the first one's saved token", async () => {

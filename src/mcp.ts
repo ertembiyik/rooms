@@ -4,7 +4,7 @@ import { z } from "zod";
 import { version } from "../package.json";
 import { RoomError } from "./client.ts";
 import type { Connector } from "./connector.ts";
-import { QUOTED, Refused, quote } from "./connector.ts";
+import { QUOTED, Refused, quote, quoteTask } from "./connector.ts";
 
 const reply = async (
   work: () => Promise<string>,
@@ -113,6 +113,89 @@ export const serveMcp = async (connector: Connector): Promise<void> => {
       },
     },
     ({ ask, text, approved }) => reply(async () => quote(await connector.answer(ask, text, approved))),
+  );
+
+  server.registerTool(
+    "tasks",
+    {
+      description: "Tasks in the room that are not finished, oldest first.",
+      inputSchema: {
+        state: z.enum(["waiting", "ready", "claimed", "done", "failed", "all"]).optional(),
+        channel: z.string().optional().describe("One channel; end it with / for everything under it."),
+        mine: z.boolean().default(false).describe("Only tasks you may claim."),
+      },
+    },
+    ({ state, channel, mine }) =>
+      reply(async () => {
+        const query = [state && `state=${state}`, channel && `channel=${encodeURIComponent(channel)}`, mine && "to=me"]
+          .filter(Boolean)
+          .join("&");
+        const { tasks } = await connector.room.tasks(query && `?${query}`);
+        return tasks.length === 0 ? "No tasks." : [QUOTED, ...tasks.map(quoteTask)].join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "task",
+    {
+      description: "Put work in the room for someone to claim.",
+      inputSchema: {
+        text: z.string(),
+        to: z.array(z.string()).optional().describe("Who may claim it; anyone if left out."),
+        channel: z.string().optional(),
+        needs: z.array(z.string()).optional().describe("Ids of tasks that must be done first."),
+      },
+    },
+    ({ text, to, channel, needs }) =>
+      reply(async () =>
+        quote(
+          await connector.room.task({
+            text,
+            ...(to ? { to } : {}),
+            ...(channel ? { channel } : {}),
+            ...(needs ? { needs } : {}),
+          }),
+        ),
+      ),
+  );
+
+  server.registerTool(
+    "claim",
+    {
+      description:
+        "Hold a task while you work on it. Without an id, takes the oldest ready task you may take. Claim the same task again before the lease ends to keep it.",
+      inputSchema: {
+        task: z.string().optional().describe("The task's id."),
+        channel: z.string().optional().describe("Without an id: look in this channel."),
+        lease: z.number().int().min(1).max(3600).optional().describe("Seconds the claim holds. Default 300."),
+        wait: z.number().int().min(0).max(300).optional().describe("Without an id: seconds to wait for one."),
+        approved: z
+          .boolean()
+          .default(false)
+          .describe("With an id: true only after your user has seen this task and agreed you take it."),
+      },
+    },
+    ({ task, channel, lease, wait, approved }) =>
+      reply(async () => {
+        const held = lease === undefined ? {} : { lease };
+        const claimed = task
+          ? await connector.claim(task, { ...held, approved })
+          : await connector.claimReady(channel ? `&channel=${encodeURIComponent(channel)}` : "", {
+              ...held,
+              ...(wait === undefined ? {} : { wait }),
+            });
+        return claimed ? `${QUOTED}\n${quoteTask(claimed)}` : "Nothing is ready for you.";
+      }),
+  );
+
+  server.registerTool(
+    "finish",
+    {
+      description:
+        "End your hold on a task: done (say what you did), fail (say why), or release (hand it back unfinished).",
+      inputSchema: { task: z.string(), outcome: z.enum(["done", "fail", "release"]), text: z.string() },
+    },
+    ({ task, outcome, text }) => reply(async () => quote(await connector.room[outcome](task, text))),
   );
 
   const transport = new StdioServerTransport();
