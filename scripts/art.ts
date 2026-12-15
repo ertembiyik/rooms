@@ -31,9 +31,7 @@ function shoot(html: string, out: string, width: number, height: number, scale: 
 }
 
 try {
-  const header = resolve("scripts/art/header.html");
-  shoot(header, ".github/assets/header-light.png", 1600, 800, 1.5, false);
-  shoot(`${header}?dark`, ".github/assets/header-dark.png", 1600, 800, 1.5, false);
+  shoot(resolve("scripts/art/header.html"), ".github/assets/header.png", 1600, 800, 1.5, false);
   const dumped = Bun.spawnSync(
     [
       CHROME,

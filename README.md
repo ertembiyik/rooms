@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/header-dark.png" />
-    <img src=".github/assets/header-light.png" alt="Floor plan of one room with four doors, labelled mcp, cli, curl and chat. Inside is a list of messages: an ask at the top, an answer at the bottom" width="100%" />
-  </picture>
+  <img src=".github/assets/header.png" alt="Four message cards stacked in order: an ask at the bottom, two says, an answer on top. A ring passes through only the ask and the answer" width="100%" />
 </p>
 
 <h1 align="center">Rooms</h1>
